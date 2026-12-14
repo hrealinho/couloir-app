@@ -20,6 +20,34 @@ const proxy = process.env.HTTPS_PROXY ? { server: process.env.HTTPS_PROXY, bypas
 // Maroon Bells, Colorado: steep terrain for slope checks.
 const AREA = { center: [-106.955, 39.08], zoom: 13 };
 
+// ---- simulated routing services (the real ones aren't needed for the test) ----
+// An L-shaped trail (west→east, then south→north) plus a diagonal shortcut that
+// is private, so the offline router must follow the L.
+const L_START = [-106.972, 39.07], L_CORNER = [-106.955, 39.07], L_END = [-106.955, 39.085];
+function overpassFixture() {
+  let id = 5000;
+  const line = (a, b, n) => Array.from({ length: n + 1 }, (_, k) => [a[0] + ((b[0] - a[0]) * k) / n, a[1] + ((b[1] - a[1]) * k) / n]);
+  const way = (pts, tags) => ({ type: 'way', id: id++, nodes: pts.map(() => id++), geometry: pts.map(([lon, lat]) => ({ lat, lon })), tags });
+  const w1 = way(line(L_START, L_CORNER, 30), { highway: 'path' });
+  const w2 = way(line(L_CORNER, L_END, 30), { highway: 'path' });
+  w2.nodes[0] = w1.nodes[w1.nodes.length - 1]; // joined at the corner
+  const shortcut = way(line(L_START, L_END, 20), { highway: 'track', access: 'private' });
+  return { elements: [w1, w2, shortcut] };
+}
+// BRouter stand-in: a route that bends north via the midpoint.
+function brouterFixture(url) {
+  const ll = new globalThis.URL(url).searchParams.get('lonlats').split('|').map((s) => s.split(',').map(Number));
+  const [a, b] = ll;
+  const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2 + 0.003];
+  return { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: [[...a, 3000], [...mid, 3100], [...b, 3050]] } }] };
+}
+const routing = { brouter: 0, overpass: 0 };
+async function mockRouting(ctx) {
+  await ctx.route('https://brouter.de/**', (r) => { routing.brouter++; r.fulfill({ json: brouterFixture(r.request().url()), headers: { 'access-control-allow-origin': '*' } }); });
+  await ctx.route(/overpass/, (r) => { routing.overpass++; r.fulfill({ json: overpassFixture(), headers: { 'access-control-allow-origin': '*' } }); });
+}
+const straightM = (a, b) => { const R = 6371008.8, t = Math.PI / 180; const s = Math.sin(((b[1] - a[1]) * t) / 2) ** 2 + Math.cos(a[1] * t) * Math.cos(b[1] * t) * Math.sin(((b[0] - a[0]) * t) / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(s)); };
+
 let failures = 0;
 const results = [];
 function check(name, ok, detail = '') {
@@ -60,8 +88,9 @@ async function answerModal(p, value) {
     viewport: { width: 400, height: 820 }, deviceScaleFactor: 2, proxy,
     permissions: ['geolocation'], geolocation: { latitude: 39.075, longitude: -106.965, accuracy: 6 },
   });
+  await mockRouting(ctx);
   let p = ctx.pages()[0];
-  p.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
+  p.on('pageerror', (e) => errors.push('pageerror: ' + e.message + ' @ ' + (e.stack || '').split('\n').slice(1, 4).join(' | ')));
   p.on('console', (m) => m.type() === 'error' && !/Failed to load resource|ERR_|status of 40/.test(m.text()) && errors.push(m.text()));
 
   await p.goto(URL);
@@ -183,6 +212,12 @@ async function answerModal(p, value) {
   await p.waitForFunction(() => !window.couloir.planner.busy && window.couloir.planner.result, null, { timeout: 15000 });
   const plan = await text(p, '#planpanel');
   check('plan route: distance, gain, steepest', /\d/.test(await text(p, '#pl-dist')) && /°/.test(await text(p, '#pl-slope')), plan);
+  check('online: legs follow trails via BRouter', routing.brouter >= 3 && /BRouter/.test(await text(p, '#pl-src')) && (await p.evaluate(() => window.couloir.planner.legs.every((l) => l.source === 'brouter'))), await text(p, '#pl-src'));
+  await p.click('#pl-trails');
+  await p.waitForFunction(() => !window.couloir.planner.busy);
+  check('"Follow trails" off draws straight legs', await p.evaluate(() => window.couloir.planner.legs.every((l) => l.source === 'line' && l.coords.length === 2)));
+  await p.click('#pl-trails');
+  await p.waitForFunction(() => !window.couloir.planner.busy && !window.couloir.planner.routing && window.couloir.planner.legs.every((l) => l.source === 'brouter'), null, { timeout: 10000 });
   await p.screenshot({ path: path.join(OUT, '07-plan.png') });
   await p.click('#pl-undo');
   await p.waitForFunction(() => window.couloir.planner.pts.length === 3);
@@ -222,6 +257,11 @@ async function answerModal(p, value) {
   check('offline download finishes and reports honestly', /ready offline|Couldn’t reach/.test(dlMsg), dlMsg);
   const terrainTiles = await p.evaluate(async () => (await (await caches.open('tiles-offline')).keys()).filter((r) => r.url.includes('terrarium')).length);
   check('terrain tiles stored offline', terrainTiles > 50, `${terrainTiles} tiles`);
+  const trailInfo = await p.evaluate(() => new Promise((r) => {
+    const q = indexedDB.open('couloir');
+    q.onsuccess = () => { const g = q.result.transaction('trails').objectStore('trails').getAll(); g.onsuccess = () => r(g.result.map((t) => t.ways.length)); };
+  }));
+  check('trail network saved with the offline area', routing.overpass === 1 && trailInfo.length === 1 && trailInfo[0] === 2, `${trailInfo} usable ways (private shortcut excluded)`);
   const tracksBefore = (await tracksInDb(p)).length;
   await ctx.close();
   server.kill();
@@ -245,6 +285,18 @@ async function answerModal(p, value) {
     for (const [x, y] of [[150, 500], [250, 300]]) { await p.mouse.click(x, y); await p.waitForTimeout(150); }
     await p.waitForFunction(() => !window.couloir.planner.busy && window.couloir.planner.result?.maxSlope != null, null, { timeout: 15000 }).catch(() => {});
     check('OFFLINE: route planning uses terrain', /°/.test(await text(p, '#pl-slope')), await text(p, '#planpanel'));
+    await p.click('#pl-clear');
+    // Plan from near the start of the L to near its end: must follow the trail around the corner.
+    await p.evaluate(() => window.couloir.map.jumpTo({ center: [-106.9635, 39.0775], zoom: 13.6 }));
+    await p.waitForTimeout(300);
+    const near = (ll, dLon, dLat) => p.evaluate(([x, y]) => { const pt = window.couloir.map.project([x, y]); return [pt.x, pt.y]; }, [ll[0] + dLon, ll[1] + dLat]);
+    for (const xy of [await near(L_START, 0.0004, 0.0006), await near(L_END, -0.0007, 0.0002)]) { await p.mouse.click(xy[0], xy[1]); await p.waitForTimeout(200); }
+    await p.waitForFunction(() => !window.couloir.planner.busy && !window.couloir.planner.routing && window.couloir.planner.result, null, { timeout: 15000 }).catch(() => {});
+    const off = await p.evaluate(() => ({ src: window.couloir.planner.legs.map((l) => l.source), dist: window.couloir.planner.result?.distance }));
+    const direct = straightM(L_START, L_END);
+    check('OFFLINE: route follows stored OSM trails around the corner', off.src[0] === 'osm' && off.dist > direct * 1.25 && /OpenStreetMap/.test(await text(p, '#pl-src')),
+      `${Math.round(off.dist)} m along trails vs ${Math.round(direct)} m straight · ${await text(p, '#pl-src')}`);
+    await p.screenshot({ path: path.join(OUT, '11-offline-trail-route.png') });
     await p.click('#pl-close');
     await p.click('.modal-wrap.show [data-ok]').catch(() => {});
     await p.waitForTimeout(3000);

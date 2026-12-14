@@ -14,12 +14,18 @@ installed, it works with no internet or cell signal.
   nordic trails and pistes from OpenSnowMap.
 - **Terrain**: hillshade, labelled contour lines, 3D terrain, and a live
   readout of elevation, slope angle and aspect at the crosshair.
-- **Route planner**: tap to add points and drag them to adjust. It shows
+- **Route planner**: tap to add points and drag them to adjust. With
+  **Follow trails** on, each leg follows paths: online it uses
+  [BRouter](https://brouter.de) (OpenStreetMap, hiking profile). With no
+  signal, it routes on the phone over the OpenStreetMap trail network saved
+  with your offline areas. Where neither has a trail, the leg is drawn
+  straight (dashed). Turn it off for off-trail lines such as skin tracks. It shows
   distance, gain/loss, the **steepest terrain the line crosses**, and how much
   of it is 30° or steeper. Save the route as a track (GPX export).
 - **Waypoints**: drop one at the crosshair, then **navigate** to any waypoint
   with live distance, bearing and climb, plus a guide line on the map.
-- **Offline areas**: frame an area, choose the detail level and layers, then
+- **Offline areas**: frame an area, choose the detail level and layers
+  (including **Trails**, the OSM path network for offline routing), then
   download, with an area and size estimate. Downloads can be resumed. If a map
   server can't be reached, you're told which one.
 - **Map files**: load raster `.pmtiles` files straight from the device, for
@@ -135,6 +141,3 @@ only needs the terrain tiles once.
   parts of the Colorado Rockies) the free 10 m US data is "terraced". At high
   zoom that shows as slope stripes along the contours. You can point Settings at
   a better Terrarium-encoded elevation source if you have one.
-- The route planner draws straight lines between your points. There's no
-  trail-following routing, because that needs a road and trail network
-  offline.

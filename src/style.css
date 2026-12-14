@@ -375,3 +375,9 @@ canvas.profile { height: 160px; }
 .sheet-grip { cursor: pointer; }
 .card.out .thumb { filter: grayscale(1); opacity: 0.45; }
 .card.out .card-sub { color: #c27c0e; font-weight: 600; }
+.chip {
+  border: 1.5px solid var(--line); background: none; border-radius: 999px; padding: 3px 10px;
+  font-size: 12px; font-weight: 700; color: var(--muted); transition: all 0.2s;
+}
+.chip.on { background: var(--plan); border-color: var(--plan); color: #fff; }
+.panel-note.route-src { color: var(--plan); font-weight: 600; margin-top: 2px; }
