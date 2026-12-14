@@ -102,6 +102,20 @@ async function answerModal(p, value) {
   });
   check('slope continuous across tile edges', seam.across < Math.max(3, seam.inside * 3), `edge Δ ${seam.across.toFixed(2)}° vs interior Δ ${seam.inside.toFixed(2)}°`);
 
+  // Base map coverage: USGS outside the USA warns instead of showing a blank map
+  await p.evaluate(() => window.couloir.map.jumpTo({ center: [-0.432, 42.815], zoom: 13 })); // Pyrenees
+  await p.click('[data-sheet=layers]');
+  await p.waitForSelector('#sheet.open');
+  check('USGS card marked "no coverage" outside USA', /No coverage here/.test(await text(p, '.card:has(input[value=usgs-topo])')));
+  await p.click('.card:has(input[value=usgs-topo])');
+  await p.waitForFunction(() => /only covers the USA/.test(document.querySelector('#toast.show')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+  check('warns when base map has no coverage', /only covers the USA/.test(await text(p, '#toast')), await text(p, '#toast'));
+  await p.click('#toast button');
+  check('one tap switches back to OpenTopoMap', await p.evaluate(() => window.couloir.mv.state.basemap === 'opentopo'));
+  await p.click('#sheet-close');
+  await p.waitForSelector('#sheet:not(.open)');
+  await p.evaluate((a) => window.couloir.map.jumpTo(a), AREA);
+
   // Layers sheet
   await p.click('[data-sheet=layers]');
   await p.waitForSelector('#sheet.open');

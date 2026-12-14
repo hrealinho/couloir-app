@@ -10,6 +10,21 @@ export interface RasterSourceDef {
   tileSize: number;
   attribution: string;
   note?: string;
+  // Where the source has tiles ([w, s, e, n] boxes). Outside these it returns
+  // 404s, so the app warns instead of showing a blank map.
+  coverage?: [number, number, number, number][];
+}
+
+// USA incl. Alaska, Hawaii and Puerto Rico (USGS The National Map).
+const USA: [number, number, number, number][] = [
+  [-125.5, 24, -66.5, 49.6],
+  [-170, 51, -129.5, 71.6],
+  [-161, 18.5, -154.5, 22.5],
+  [-68, 17.8, -65.2, 18.6],
+];
+
+export function covers(def: RasterSourceDef, lon: number, lat: number): boolean {
+  return !def.coverage || def.coverage.some(([w, s, e, n]) => lon >= w && lon <= e && lat >= s && lat <= n);
 }
 
 export const BASEMAPS: RasterSourceDef[] = [
@@ -31,6 +46,7 @@ export const BASEMAPS: RasterSourceDef[] = [
     maxzoom: 16,
     tileSize: 256,
     attribution: 'USGS The National Map',
+    coverage: USA,
   },
   {
     id: 'usgs-imagery',
@@ -40,6 +56,7 @@ export const BASEMAPS: RasterSourceDef[] = [
     maxzoom: 16,
     tileSize: 256,
     attribution: 'USGS The National Map',
+    coverage: USA,
   },
 ];
 
