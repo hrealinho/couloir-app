@@ -40,6 +40,20 @@ export const DEFAULT_DEM_URL =
   'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
 export const DEM_MAXZOOM = 15;
 
+// The zoom at which the elevation tiles hold all the detail the source data
+// has. Most of the world (incl. Europe) is ~30 m data (SRTM / EU-DEM): zoom 12
+// (~25–30 m pixels) is full resolution and higher zooms are only upsampled, so
+// offline areas save terrain up to here and finer zooms are computed on the
+// phone. The USA has ~10 m data (3DEP), so it keeps more.
+const DEM_10M: [number, number, number, number][] = [
+  [-125.5, 24, -66.5, 49.6], // contiguous USA
+  [-170, 51, -129.5, 71.6], // Alaska
+  [-161, 18.5, -154.5, 22.5], // Hawaii
+];
+export function demNativeZoom(lon: number, lat: number): number {
+  return DEM_10M.some(([w, s, e, n]) => lon >= w && lon <= e && lat >= s && lat <= n) ? 14 : 12;
+}
+
 export const PISTES: RasterSourceDef = {
   id: 'pistes',
   name: 'Ski pistes & touring routes (OpenSnowMap)',

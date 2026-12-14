@@ -41,7 +41,28 @@ function lat2y(lat: number, z: number) {
   return Math.floor(((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2) * (1 << z));
 }
 
+// Keep the box on the real world (a zoomed-out view can extend past ±180°).
+export function clampBBox(b: BBox): BBox {
+  return [Math.max(-180, b[0]), Math.max(-85.05, b[1]), Math.min(180, b[2]), Math.min(85.05, b[3])];
+}
+
+// Tile count without listing tiles: cheap even for a whole continent.
+export function countTiles(bbox: BBox, layers: LayerPlan[]): number {
+  bbox = clampBBox(bbox);
+  let total = 0;
+  for (const l of layers)
+    for (let z = l.minzoom; z <= l.maxzoom; z++) {
+      const n = 1 << z;
+      const xs = Math.min(n, lon2x(bbox[2], z) - lon2x(bbox[0], z) + 1 + 2 * l.buffer);
+      const ys = Math.min(n, lat2y(bbox[1], z) - lat2y(bbox[3], z) + 1 + 2 * l.buffer);
+      total += xs * ys;
+    }
+  return total;
+}
+
+// Only call after countTiles() says the area is a sensible size.
 export function planUrls(bbox: BBox, layers: LayerPlan[]): string[] {
+  bbox = clampBBox(bbox);
   const out = new Set<string>();
   for (const l of layers) {
     for (let z = l.minzoom; z <= l.maxzoom; z++) {

@@ -68,10 +68,86 @@ async function tile(req) {
     }
     return res;
   } catch (err) {
-    // No signal and not downloaded. 504 (not 404) so the downloader can tell
-    // "couldn't reach the server" from "this tile doesn't exist".
+    // No signal and not downloaded. Terrain can be rebuilt from a coarser
+    // stored tile (offline areas save terrain at the source data's own
+    // resolution); anything else gets a 504 (not 404) so the downloader can
+    // tell "couldn't reach the server" from "this tile doesn't exist".
+    if (req.cache !== 'no-store') {
+      const up = await demFromParent(req.url).catch(() => null);
+      if (up) return up;
+    }
     return new Response(null, { status: 504, statusText: 'offline' });
   }
+}
+
+// ---------- terrain: build a missing high-zoom tile from a stored parent ----------
+// Elevations are decoded and bilinearly interpolated (then re-encoded), not
+// scaled as an image: scaling the colour channels would make stair-steps.
+const DEM_RE = /\/terrarium\/(\d+)\/(\d+)\/(\d+)\.png$/;
+const decoded = new Map(); // url -> Promise<Float32Array|null>
+function decodeDem(url) {
+  let p = decoded.get(url);
+  if (!p) {
+    p = (async () => {
+      const hit = await caches.match(url, { ignoreVary: true });
+      if (!hit) return null;
+      const bmp = await createImageBitmap(await hit.blob(), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+      const c = new OffscreenCanvas(256, 256);
+      const ctx = c.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(bmp, 0, 0, 256, 256);
+      const px = ctx.getImageData(0, 0, 256, 256).data;
+      const out = new Float32Array(65536);
+      for (let i = 0; i < 65536; i++) out[i] = px[i * 4] * 256 + px[i * 4 + 1] + px[i * 4 + 2] / 256 - 32768;
+      return out;
+    })();
+    decoded.set(url, p);
+    p.then((v) => { if (!v && decoded.get(url) === p) decoded.delete(url); }); // remember hits only
+    if (decoded.size > 48) decoded.delete(decoded.keys().next().value);
+  } else {
+    decoded.delete(url);
+    decoded.set(url, p);
+  }
+  return p;
+}
+
+async function demFromParent(url) {
+  if (typeof OffscreenCanvas === 'undefined') return null;
+  const m = DEM_RE.exec(url);
+  if (!m) return null;
+  const z = +m[1], x = +m[2], y = +m[3];
+  const at = (zz, xx, yy) => url.replace(DEM_RE, `/terrarium/${zz}/${xx}/${yy}.png`);
+  for (let k = 1; k <= 4 && z - k >= 0; k++) {
+    const pz = z - k, px = x >> k, py = y >> k, n = 1 << pz;
+    if (!(await decodeDem(at(pz, px, py)))) continue;
+    // the parent and its 8 neighbours, so edges interpolate across tile borders
+    const tiles = await Promise.all([-1, 0, 1].flatMap((dy) => [-1, 0, 1].map((dx) =>
+      py + dy < 0 || py + dy >= n ? null : decodeDem(at(pz, (((px + dx) % n) + n) % n, py + dy)))));
+    const center = tiles[4];
+    const get = (ix, iy) => {
+      const tx = ix < 0 ? 0 : ix > 255 ? 2 : 1, ty = iy < 0 ? 0 : iy > 255 ? 2 : 1;
+      const t = tiles[ty * 3 + tx];
+      if (t) return t[(((iy % 256) + 256) % 256) * 256 + (((ix % 256) + 256) % 256)];
+      return center[Math.min(255, Math.max(0, iy)) * 256 + Math.min(255, Math.max(0, ix))];
+    };
+    const s = 1 << k;
+    const ox = ((x - (px << k)) * 256) / s, oy = ((y - (py << k)) * 256) / s;
+    const img = new ImageData(256, 256);
+    const d = img.data;
+    for (let j = 0; j < 256; j++) {
+      const fy = oy + (j + 0.5) / s - 0.5, y0 = Math.floor(fy), wy = fy - y0;
+      for (let i = 0; i < 256; i++) {
+        const fx = ox + (i + 0.5) / s - 0.5, x0 = Math.floor(fx), wx = fx - x0;
+        const e = (get(x0, y0) * (1 - wx) + get(x0 + 1, y0) * wx) * (1 - wy) + (get(x0, y0 + 1) * (1 - wx) + get(x0 + 1, y0 + 1) * wx) * wy;
+        const v = e + 32768, fl = Math.floor(v), o = (j * 256 + i) * 4;
+        d[o] = fl >> 8; d[o + 1] = fl & 255; d[o + 2] = Math.floor((v - fl) * 256); d[o + 3] = 255;
+      }
+    }
+    const c = new OffscreenCanvas(256, 256);
+    c.getContext('2d').putImageData(img, 0, 0);
+    const blob = await c.convertToBlob({ type: 'image/png' });
+    return new Response(blob, { headers: { 'content-type': 'image/png', 'x-couloir': `from-z${pz}` } });
+  }
+  return null;
 }
 
 async function trim() {

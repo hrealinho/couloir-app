@@ -262,6 +262,36 @@ async function answerModal(p, value) {
     q.onsuccess = () => { const g = q.result.transaction('trails').objectStore('trails').getAll(); g.onsuccess = () => r(g.result.map((t) => t.ways.length)); };
   }));
   check('trail network saved with the offline area', routing.overpass === 1 && trailInfo.length === 1 && trailInfo[0] === 2, `${trailInfo} usable ways (private shortcut excluded)`);
+  await p.waitForSelector('#toast.show', { state: 'detached' }).catch(() => {});
+
+  // Zoomed out to the whole world: the Offline tab must stay responsive (it used to freeze).
+  await p.evaluate(() => window.couloir.map.jumpTo({ center: [0, 30], zoom: 1.2 }));
+  await p.waitForTimeout(400);
+  const t0 = Date.now();
+  await p.evaluate(() => { const ms = Date.now(); return new Promise((r) => requestAnimationFrame(() => r(Date.now() - ms))); });
+  const offBtn = '#toolbar [data-sheet=offline]';
+  if (!(await p.$eval('#sheet', (e) => e.classList.contains('open')))) await p.click(offBtn);
+  await p.waitForSelector('#sheet-body .estimate', { timeout: 5000 });
+  const worldMs = Date.now() - t0;
+  check('zoomed-out Offline tab stays responsive', worldMs < 3000 && /Too big/.test(await text(p, '#sheet-body')) && (await p.isDisabled('#off-go')), `${worldMs} ms · ${(await text(p, '.estimate'))}`);
+
+  // A Pyrenees area: terrain is saved only up to zoom 12 (the 30 m source data's own resolution).
+  await p.evaluate(() => window.couloir.map.jumpTo({ center: [-0.432, 42.812], zoom: 13.5 }));
+  await p.waitForTimeout(800);
+  await p.click('#off-zoom [data-z="15"]');
+  await p.uncheck('#off-base').catch(() => {});
+  check('Pyrenees: terrain capped at zoom 12', /zoom 12/.test(await text(p, '#sheet-body')), (await text(p, '.estimate')));
+  await p.click('#off-go');
+  await p.waitForFunction(() => document.querySelector('#toast.show')?.textContent.match(/ready offline|Couldn|incomplete|trails/), null, { timeout: 120000 });
+  const pyr = await p.evaluate(() => new Promise((r) => {
+    const q = indexedDB.open('couloir');
+    q.onsuccess = () => { const g = q.result.transaction('regions').objectStore('regions').getAll(); g.onsuccess = () => {
+      const reg = g.result.find((x) => x.bbox[0] > -10 && x.bbox[0] < 5); // the Pyrenees one r({ maxZ: Math.max(...reg.urls.filter((u) => u.includes('terrarium')).map((u) => +u.split('/terrarium/')[1].split('/')[0])), n: reg.urls.length, complete: reg.complete });
+    }; };
+  }));
+  check('Pyrenees area downloaded with terrain to z12', pyr.maxZ === 12 && pyr.complete, `${pyr.n} tiles, terrain max z${pyr.maxZ}`);
+  await p.click('#sheet-close');
+
   const tracksBefore = (await tracksInDb(p)).length;
   await ctx.close();
   server.kill();
@@ -301,6 +331,26 @@ async function answerModal(p, value) {
     await p.click('.modal-wrap.show [data-ok]').catch(() => {});
     await p.waitForTimeout(3000);
     await p.screenshot({ path: path.join(OUT, '10-offline.png') });
+    // Pyrenees at zoom 15 offline: terrain tiles are rebuilt on the phone from the stored z12/z13 ones.
+    const up = await p.evaluate(async () => {
+      const lon = -0.432, lat = 42.812, z = 15, n = 2 ** z;
+      const x = Math.floor(((lon + 180) / 360) * n), r = (lat * Math.PI) / 180;
+      const y = Math.floor(((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2) * n);
+      const url = `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`;
+      const stored = !!(await caches.match(url, { ignoreVary: true }));
+      const res = await fetch(url);
+      const s15 = await window.couloir.sampleTerrain(lon, lat, 15);
+      const s12 = await window.couloir.sampleTerrain(lon, lat, 12);
+      return { status: res.status, stored, e15: s15?.elevation, e12: s12?.elevation, slope15: s15?.slope };
+    });
+    check('OFFLINE: zoom-15 terrain rebuilt from stored tiles', !up.stored && up.status === 200 && Math.abs(up.e15 - up.e12) < 30 && up.slope15 > 0,
+      `z15 tile not stored, served ${up.status}; ${Math.round(up.e15)} m vs ${Math.round(up.e12)} m at z12, slope ${Math.round(up.slope15)}°`);
+    await p.evaluate(() => window.couloir.map.jumpTo({ center: [-0.432, 42.812], zoom: 15 }));
+    await p.waitForFunction(() => document.querySelector('#r-coord').textContent.includes('42.81200') && /\d m|\d ft/.test(document.querySelector('#r-ele').textContent), null, { timeout: 15000 }).catch(() => {});
+    check('OFFLINE: Pyrenees readout at zoom 15', /°/.test(await text(p, '#readout')), await text(p, '#readout'));
+    await p.waitForTimeout(2500);
+    await p.screenshot({ path: path.join(OUT, '12-offline-pyrenees-z15.png') });
+
     await p.click('[data-sheet=tracks]');
     await p.click('.track-row:has-text("Spring tour") .grow');
     const steep = await p.waitForFunction(() => /\d+°/.test(document.querySelector('#t-steep')?.textContent || ''), null, { timeout: 15000 }).then(() => true).catch(() => false);

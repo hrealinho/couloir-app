@@ -2,7 +2,7 @@ import maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import './style.css';
 import { MapView, DEFAULT_LAYERS, registerMapFile, inspectPmtiles, emptyFC, type LayerState, type MapFile } from './map';
-import { BASEMAPS, PISTES, covers, DEFAULT_DEM_URL, DEM_MAXZOOM, SLOPE_CLASSES, ASPECT_COLORS, ASPECT_NAMES } from './sources';
+import { BASEMAPS, PISTES, covers, demNativeZoom, DEFAULT_DEM_URL, DEM_MAXZOOM, SLOPE_CLASSES, ASPECT_COLORS, ASPECT_NAMES } from './sources';
 import { configureTerrain, sampleTerrain, sampleMany, terrainSupported } from './terrain';
 import { getAll, put, del, kv, uid } from './db';
 import { importFile, toGpx, trackBounds, computeStats, pickColor, type Track, type Waypoint } from './tracks';
@@ -11,11 +11,12 @@ import { drawProfile, trackSeries, smoothSlopes, type Series } from './profile';
 import { Planner } from './plan';
 import { Navigator, cardinal, type NavTarget } from './nav';
 import { downloadTrails, deleteTrails } from './trails';
-import { planUrls, downloadRegion, deleteRegion, storageInfo, clearBrowseCache, type Region, type LayerPlan, type BBox } from './offline';
+import { planUrls, countTiles, downloadRegion, deleteRegion, storageInfo, clearBrowseCache, type Region, type LayerPlan, type BBox } from './offline';
 import { fmtDist, fmtEle, fmtDuration, fmtBytes, fmtCoord, esc } from './format';
 import { ICONS } from './icons';
 import { $, toast, ask, confirmDialog, shareOrDownload, haptic, debounce, throttle } from './ui';
 import { isNative, onBackButton } from './native';
+import { checkForUpdate, currentBuild } from './updater';
 
 // ---------- state ----------
 const defaultUnits: LayerState['units'] = /^en-(US|LR|MM)$/.test(navigator.language) ? 'imperial' : 'metric';
@@ -323,17 +324,26 @@ function viewBBox(): BBox {
   return [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
 }
 
-function currentPlan(): { plan: LayerPlan[]; est: number; urls: string[] } {
+// What a download of the current view would contain. Tiles are only counted
+// here (listing them for a zoomed-out view would freeze the app).
+function terrainZoom() {
+  const c = map.getCenter();
+  return Math.min(offMaxZoom, DEM_MAXZOOM, demNativeZoom(c.lng, c.lat));
+}
+function currentPlan(): { plan: LayerPlan[]; est: number; count: number } {
   const plan: LayerPlan[] = [];
   const base = baseHere();
   if (offLayers.base && base) plan.push({ name: base.name.replace(/ \(.*\)$/, ''), template: base.url, minzoom: 0, maxzoom: Math.min(offMaxZoom, base.maxzoom), buffer: 0 });
-  if (offLayers.dem) plan.push({ name: 'Terrain', template: demUrl, minzoom: 0, maxzoom: Math.min(offMaxZoom, DEM_MAXZOOM), buffer: 1 });
+  if (offLayers.dem) plan.push({ name: 'Terrain', template: demUrl, minzoom: 0, maxzoom: terrainZoom(), buffer: 1 });
   if (offLayers.pistes) plan.push({ name: 'Ski routes', template: PISTES.url, minzoom: 0, maxzoom: Math.min(offMaxZoom, PISTES.maxzoom), buffer: 0 });
-  const urls = planUrls(viewBBox(), plan);
-  const demPrefix = demUrl.split('{')[0];
-  let est = 0;
-  for (const u of urls) est += u.startsWith(demPrefix) ? 75e3 : u.includes('opensnowmap') ? 4e3 : 22e3;
-  return { plan, est, urls };
+  const bb = viewBBox();
+  let count = 0, est = 0;
+  for (const l of plan) {
+    const n = countTiles(bb, [l]);
+    count += n;
+    est += n * (l.name === 'Terrain' ? 75e3 : l.name === 'Ski routes' ? 4e3 : 22e3);
+  }
+  return { plan, est, count };
 }
 
 // The current base map, or null if it's a device file or has no tiles here.
@@ -362,8 +372,8 @@ const MAX_TILES = 40000;
 function offlineHtml() {
   const base = baseHere();
   const def = mv.basemapDef();
-  const { urls, est } = currentPlan();
-  const tooMany = urls.length > MAX_TILES;
+  const { count, est } = currentPlan();
+  const tooMany = count > MAX_TILES;
   const baseNote = BASEMAPS.find((b) => b.id === layers.basemap)?.note;
   const a = areaKm2(viewBBox());
   const area = layers.units === 'imperial' ? `${(a / 2.59).toFixed(a > 259 ? 0 : 1)} sq mi` : `${a.toFixed(a > 100 ? 0 : 1)} km²`;
@@ -385,16 +395,16 @@ function offlineHtml() {
     </div>
     <label class="row toggle"><div class="grow"><div class="title">Base map</div><div class="sub">${base ? esc(base.name) : def ? `${esc(def.name.replace(/ \(.*\)$/, ''))} has no coverage here` : 'Already a file on the device'}</div></div>
       <input type="checkbox" class="switch" id="off-base" ${offLayers.base && base ? 'checked' : ''} ${base ? '' : 'disabled'}></label>
-    <label class="row toggle"><div class="grow"><div class="title">Terrain</div><div class="sub">For slope, aspect, contours, hillshade, 3D, elevation</div></div>
+    <label class="row toggle"><div class="grow"><div class="title">Terrain</div><div class="sub">For slope, contours, hillshade, 3D, elevation · saved at full source resolution (zoom ${terrainZoom()})</div></div>
       <input type="checkbox" class="switch" id="off-dem" ${offLayers.dem ? 'checked' : ''}></label>
     <label class="row toggle"><div class="grow"><div class="title">Ski routes</div><div class="sub">OpenSnowMap winter overlay</div></div>
       <input type="checkbox" class="switch" id="off-pistes" ${offLayers.pistes ? 'checked' : ''}></label>
     <label class="row toggle"><div class="grow"><div class="title">Trails</div><div class="sub">OpenStreetMap paths, for route planning with no signal</div></div>
       <input type="checkbox" class="switch" id="off-trails" ${offLayers.trails ? 'checked' : ''}></label>
-    <div class="estimate"><b>${area}</b> · ${urls.length.toLocaleString()} tiles · ≈ ${fmtBytes(est)}</div>
-    ${tooMany ? `<div class="warn">That's too many tiles. Zoom in to a smaller area or choose less detail.</div>` : ''}
+    <div class="estimate"><b>${area}</b> · ${count.toLocaleString()} tiles · ≈ ${fmtBytes(est)}</div>
+    ${tooMany ? `<div class="warn">Too big for one download (max ${MAX_TILES.toLocaleString()} tiles). Zoom in, choose less detail, or download it in parts.</div>` : ''}
     ${baseNote && offLayers.base ? `<div class="note">${esc(baseNote)}</div>` : ''}
-    <button class="btn primary wide" id="off-go" ${tooMany || !urls.length ? 'disabled' : ''}>${ICONS.download} Download</button>
+    <button class="btn primary wide" id="off-go" ${tooMany || !count ? 'disabled' : ''}>${ICONS.download} Download</button>
   </div>`}
   <div class="group"><h3>Saved areas</h3>
     ${regions.length ? regions.map((r) => `
@@ -432,7 +442,9 @@ function bindOffline() {
   q('off-pistes')?.addEventListener('change', (e) => { offLayers.pistes = (e.target as HTMLInputElement).checked; render(); });
   q('off-trails')?.addEventListener('change', (e) => { offLayers.trails = (e.target as HTMLInputElement).checked; });
   q('off-go')?.addEventListener('click', () => {
-    const { plan, urls } = currentPlan();
+    const { plan, count } = currentPlan();
+    if (!count || count > MAX_TILES) return;
+    const urls = planUrls(viewBBox(), plan);
     const region: Region = {
       id: uid(), name: q('off-name')!.value.trim() || defaultRegionName(), bbox: viewBBox(), maxzoom: offMaxZoom,
       layers: plan.map((p) => p.name), urls, done: 0, failed: 0, bytes: 0, createdAt: Date.now(), complete: false,
@@ -1065,6 +1077,10 @@ function settingsHtml() {
     <button class="btn" id="set-clear">Clear browsing cache</button>
     <div class="note">Removes map tiles kept from casual browsing. Offline areas you downloaded are kept.</div>
   </div>
+  ${isNative ? `<div class="group"><h3>App</h3>
+    <div class="row"><div class="grow"><div class="title">Couloir for Android</div><div class="sub" id="app-version">Version…</div></div>
+      <button class="btn small" id="set-update">Check for updates</button></div>
+  </div>` : ''}
   <div class="group about"><h3>About</h3>
     <p><b>Couloir</b> works with no signal: maps you've downloaded, your tracks and files, GPS, and all terrain analysis stay on this device.</p>
     <p class="warn">Slope angle comes from ~10–30 m elevation data and can miss small steep features such as cliff bands, rollovers and gully walls. It is not an avalanche forecast: check your local avalanche centre and use your own judgement.</p>
@@ -1089,6 +1105,10 @@ function bindSettings() {
     await saveLayers();
     location.reload();
   };
+  if (isNative) {
+    currentBuild().then((b) => { const el = document.getElementById('app-version'); if (el) el.textContent = `Version 1.0.${b} · updates come from GitHub`; });
+    $('#set-update').onclick = () => checkForUpdate(true);
+  }
   $('#set-clear').onclick = async () => {
     await clearBrowseCache();
     toast('Browsing cache cleared');
@@ -1173,6 +1193,9 @@ mv.ready.then(() => {
   updateReadout();
   applyLayers();
 });
+
+// Android app: offer new versions (checks GitHub once the app has settled).
+setTimeout(() => checkForUpdate(), 4000);
 
 // handle for automated tests
 (window as any).couloir = { map, mv, sampleTerrain, planner, nav };
