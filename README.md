@@ -92,8 +92,12 @@ always at:
 
 To install: open that link on the phone, then open the downloaded file. The
 first time, Android asks you to allow installing apps from your browser.
-Updates install over the old version and keep your data, as long as they're
-signed with the same key.
+**Updates:** from version 1.0.6, the app checks GitHub when it starts (with
+signal). If there's a newer release, it offers to update: tap **Update**, then
+**Install** on Android's confirmation screen. Android always shows that screen
+for apps from outside the Play Store. The first time, Android also asks you to
+allow Couloir to install apps. You can also use Settings → App → **Check for
+updates**. Updates keep your data, as long as they're signed with the same key.
 
 **Signing (one-time):** add two repository secrets in Settings → Secrets and
 variables → Actions:
