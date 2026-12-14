@@ -50,17 +50,26 @@ terrain and tracks all still work. Screenshots go to `tests/out/`.
 
 ## Put it on your phone
 
-Geolocation and service workers need **HTTPS**. Host `dist/` on any static host
-(GitHub Pages, Netlify, Cloudflare Pages). The app uses relative paths, so a
-sub-path works. Then open it on your phone:
+Every push to `main` builds the app and publishes it to GitHub Pages
+(`.github/workflows/deploy.yml`). The address is
+**https://hrealinho.github.io/couloir-app/**
 
-- **iPhone**: Safari → Share → *Add to Home Screen*. Always launch it from the
-  Home Screen icon: iOS storage for Home Screen apps is persistent; a plain
-  Safari tab can have its data evicted.
-- **Android**: Chrome → menu → *Install app*.
+One-time setup: in the repo, go to **Settings → Pages → Build and deployment →
+Source: GitHub Actions**. Then re-run the workflow from the **Actions** tab.
+(GitHub Pages from a *private* repo needs a paid GitHub plan. On a free plan,
+make the repo public; the published site contains no personal data, because
+your tracks and maps never leave your phone.)
 
-Open it once with a connection so it caches itself. Then download your areas
-(Offline tab) before you leave signal.
+Then, with a connection:
+
+- **iPhone**: open the address in **Safari** → Share button → **Add to Home
+  Screen** → Add. Always launch Couloir from the Home Screen icon: its storage
+  is protected there, while a plain Safari tab can have its data cleared.
+- **Android**: open the address in **Chrome** → ⋮ menu → **Install app** (or
+  *Add to Home screen*).
+
+Open it once, allow location when asked, then download your areas in the
+**Offline** tab before you lose signal.
 
 ## How offline works
 
