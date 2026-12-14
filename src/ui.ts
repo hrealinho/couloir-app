@@ -1,4 +1,5 @@
 import { esc } from './format';
+import { isNative, nativeShare } from './native';
 
 export const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector(sel) as T;
 
@@ -60,6 +61,14 @@ export async function confirmDialog(title: string, body = '', ok = 'Delete', dan
 }
 
 export async function shareOrDownload(blob: Blob, name: string) {
+  if (isNative) {
+    try {
+      await nativeShare(blob, name);
+    } catch (e: any) {
+      if (!/cancel/i.test(String(e?.message))) toast('Couldn’t share: ' + (e?.message || e));
+    }
+    return;
+  }
   const file = new File([blob], name, { type: blob.type || 'application/octet-stream' });
   // On phones the share sheet is the natural way out ("Save to Files", AirDrop, email…).
   if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] })) {

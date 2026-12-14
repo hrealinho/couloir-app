@@ -347,3 +347,29 @@ body.dragging #map { outline: 4px dashed var(--accent); outline-offset: -4px; }
 #r-slope { display: inline-flex; align-items: center; gap: 6px; }
 #r-slope:empty { display: none; }
 #readout { padding-right: 14px; }
+
+/* ---------- compact track detail ---------- */
+.tstats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px 10px; margin: 0 2px 10px; }
+.tstats b { display: block; font-size: 16px; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; white-space: nowrap; }
+.tstats small { font-size: 11px; color: var(--muted); }
+.profile-block { margin-bottom: 4px; }
+.profile-block .legend { margin: 6px 0 0; }
+canvas.profile { height: 160px; }
+.tactions { display: flex; gap: 6px; margin: 10px 0 6px; }
+.tactions button {
+  flex: 1; min-width: 0; border: 0; background: var(--surface-2); border-radius: 12px; padding: 7px 2px 6px;
+  display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 10.5px; font-weight: 600;
+}
+.tactions button svg { width: 19px; height: 19px; }
+.tactions button span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.tactions button.danger { color: var(--danger); }
+.cdot { width: 19px; height: 19px; border-radius: 50%; display: block; box-shadow: inset 0 0 0 2px rgb(255 255 255 / 0.5); }
+.swatches button { box-shadow: 0 0 0 2px var(--surface), inset 0 0 0 1px rgb(255 255 255 / 0.25); }
+.note.small { font-size: 12px; margin-top: 8px; }
+
+/* profile-only ("peek") mode: just the title and the elevation profile */
+#sheet.peek #sheet-body > :not(.profile-block) { display: none !important; }
+#sheet.peek .profile-block .legend { display: none; }
+#sheet.peek .sheet-head h2 { font-size: 16px; }
+#sheet.peek canvas.profile { height: 150px; }
+.sheet-grip { cursor: pointer; }

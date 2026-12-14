@@ -1,3 +1,8 @@
 node_modules
 dist
 tests/out
+
+# signing keys never go in the repo
+*.jks
+*.keystore
+ANDROID_KEYSTORE_*.txt

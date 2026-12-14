@@ -1,0 +1,81 @@
+# Builds the Android app (APK) on every push to main.
+#
+# With the signing secrets set (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD),
+# it publishes a signed APK as a GitHub Release. The newest one is always at:
+#   https://github.com/<owner>/<repo>/releases/latest/download/couloir.apk
+# Without them, it still builds a test APK (attached to the run) so the build stays checked.
+name: Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write # to publish releases
+
+concurrency:
+  group: android
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24 # Capacitor 9 CLI needs Node 24
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - run: npm ci
+      - run: npm run build
+      - run: npx cap sync android
+
+      - name: Signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/couloir.jks"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/couloir.jks" >> "$GITHUB_ENV"
+            echo "SIGNED=1" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No signing secrets set: building an unsigned test APK only (not published)."
+          fi
+
+      - name: Build APK
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          VERSION_CODE: ${{ github.run_number }}
+        run: |
+          chmod +x gradlew
+          if [ "$SIGNED" = "1" ]; then
+            ./gradlew assembleRelease --no-daemon --stacktrace
+            cp app/build/outputs/apk/release/app-release.apk ../couloir.apk
+          else
+            ./gradlew assembleDebug --no-daemon --stacktrace
+            cp app/build/outputs/apk/debug/app-debug.apk ../couloir-test.apk
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: couloir-apk
+          path: couloir*.apk
+
+      - name: Publish release
+        if: env.SIGNED == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "android-1.0.${{ github.run_number }}" couloir.apk \
+            --title "Couloir for Android 1.0.${{ github.run_number }}" \
+            --notes "Install: open this page on your Android phone, tap couloir.apk, then Install. Updates install over the previous version and keep your tracks and maps." \
+            --latest

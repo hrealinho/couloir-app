@@ -85,22 +85,33 @@ export function drawProfile(
     ctx.fillText(fmtDist(maxD, units), W - pad.r, H - 5);
     ctx.textAlign = 'left';
     ctx.fillText('0', pad.l, H - 5);
-    // area, tinted per section by terrain slope
-    for (let j = 1; j < idx.length; j++) {
-      const a = idx[j - 1], b = idx[j];
-      const c = slopeColor(series.s[b]);
+    // One smooth area under the line...
+    ctx.beginPath();
+    ctx.moveTo(X(series.d[idx[0]]), Y(lo));
+    idx.forEach((i) => ctx.lineTo(X(series.d[i]), Y(series.e[i]!)));
+    ctx.lineTo(X(series.d[idx[idx.length - 1]]), Y(lo));
+    ctx.closePath();
+    ctx.fillStyle = color;
+    ctx.globalAlpha = 0.2;
+    ctx.fill();
+    // ...then solid bands where the terrain underneath is 27° or steeper.
+    // Consecutive samples of the same class are merged into one shape, so
+    // there are no hairline seams between them.
+    ctx.globalAlpha = 0.85;
+    let j = 1;
+    while (j < idx.length) {
+      const c = slopeColor(series.s[idx[j]]);
+      if (!c) { j++; continue; }
+      let k = j;
+      while (k + 1 < idx.length && slopeColor(series.s[idx[k + 1]]) === c) k++;
       ctx.beginPath();
-      ctx.moveTo(X(series.d[a]), Y(lo));
-      ctx.lineTo(X(series.d[a]), Y(series.e[a]!));
-      ctx.lineTo(X(series.d[b]), Y(series.e[b]!));
-      ctx.lineTo(X(series.d[b]), Y(lo));
+      ctx.moveTo(X(series.d[idx[j - 1]]), Y(lo));
+      for (let m = j - 1; m <= k; m++) ctx.lineTo(X(series.d[idx[m]]), Y(series.e[idx[m]]!));
+      ctx.lineTo(X(series.d[idx[k]]), Y(lo));
       ctx.closePath();
-      ctx.fillStyle = c ? c : color;
-      ctx.globalAlpha = c ? 0.75 : 0.18;
+      ctx.fillStyle = c;
       ctx.fill();
-      ctx.strokeStyle = ctx.fillStyle;
-      ctx.lineWidth = 0.6;
-      ctx.stroke();
+      j = k + 1;
     }
     ctx.globalAlpha = 1;
     ctx.beginPath();
