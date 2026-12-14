@@ -21,6 +21,9 @@ const defaultUnits: LayerState['units'] = /^en-(US|LR|MM)$/.test(navigator.langu
 const layers: LayerState = { ...DEFAULT_LAYERS, units: defaultUnits, ...((await kv.get<LayerState>('layers')) ?? {}) };
 const demUrl = (await kv.get<string>('demUrl')) || DEFAULT_DEM_URL;
 const customBasemap = (await kv.get<string>('customBasemap')) || '';
+// A saved base map that no longer exists (e.g. the removed USGS maps) falls back to the default.
+if (!BASEMAPS.some((b) => b.id === layers.basemap) && !layers.basemap.startsWith('file:') && !(layers.basemap === 'custom' && customBasemap))
+  layers.basemap = DEFAULT_LAYERS.basemap;
 const view = await kv.get<{ center: [number, number]; zoom: number }>('view');
 let tracks: Track[] = (await getAll<Track>('tracks')).sort((a, b) => b.createdAt - a.createdAt);
 let regions: Region[] = await getAll<Region>('regions');
@@ -72,7 +75,7 @@ function checkCoverage() {
   if (covers(def, c.lng, c.lat)) { if (coverageWarned === def.id) coverageWarned = ''; return; }
   if (coverageWarned === def.id) return;
   coverageWarned = def.id;
-  toast(`${def.name.replace(/ \(.*\)$/, '')} only covers the USA, so the map is blank here.`, {
+  toast(`${def.name.replace(/ \(.*\)$/, '')} has no coverage here, so the map is blank.`, {
     action: 'Use OpenTopoMap',
     ms: 10000,
     onAction: () => { layers.basemap = 'opentopo'; applyLayers(); if (openSheet === 'layers') render(); },
@@ -215,8 +218,6 @@ function sw(key: keyof LayerState, label: string, sub = '', extra = '') {
 
 const THUMBS: Record<string, string> = {
   opentopo: 'linear-gradient(135deg,#dfe8c9 0 30%,#c9dcae 30% 45%,#f3efe2 45% 70%,#cfe0f0 70%)',
-  'usgs-topo': 'linear-gradient(160deg,#f5f1e6 0 40%,#d8e6c4 40% 70%,#f5f1e6 70%)',
-  'usgs-imagery': 'linear-gradient(135deg,#4d5a3d,#7d8a63 40%,#a8a48a 60%,#e8ecee)',
   custom: 'repeating-linear-gradient(45deg,#e8edf2 0 8px,#d6dee6 8px 16px)',
   file: 'linear-gradient(135deg,#d9e4ef,#b8c9da)',
 };
@@ -1034,7 +1035,7 @@ function settingsHtml() {
   <div class="group about"><h3>About</h3>
     <p><b>Couloir</b> works with no signal: maps you've downloaded, your tracks and files, GPS, and all terrain analysis stay on this device.</p>
     <p class="warn">Slope angle comes from ~10–30 m elevation data and can miss small steep features such as cliff bands, rollovers and gully walls. It is not an avalanche forecast: check your local avalanche centre and use your own judgement.</p>
-    <p class="note">Data: © OpenStreetMap contributors · OpenTopoMap (CC-BY-SA) · USGS The National Map · OpenSnowMap · Terrain Tiles on AWS (SRTM, USGS NED/3DEP, EU-DEM, ETOPO1 and others).</p>
+    <p class="note">Data: © OpenStreetMap contributors · OpenTopoMap (CC-BY-SA) · OpenSnowMap · Terrain Tiles on AWS (SRTM, USGS NED/3DEP, EU-DEM, ETOPO1 and others).</p>
   </div>`;
 }
 function bindSettings() {
