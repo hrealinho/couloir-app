@@ -1,7 +1,10 @@
 // GPS track recording. GPS works with no cell signal; points are saved to
 // IndexedDB as they arrive so a crash or a closed tab doesn't lose the track.
+// In the Android app, a native foreground service keeps GPS running with the
+// screen off; in a browser, the screen is kept awake instead.
 import { kv } from './db';
 import { haversine, type Pt } from './tracks';
+import { isNative, BackgroundGeolocation, ensureNotificationPermission, type Fix } from './native';
 
 export type RecState = 'idle' | 'recording' | 'paused';
 
@@ -15,10 +18,12 @@ export class Recorder {
   state: RecState = 'idle';
   segments: Pt[][] = [];
   startedAt = 0;
-  lastFix: GeolocationPosition | null = null;
+  lastFix: Fix | null = null;
+  readonly background = isNative; // records with the screen off
   onUpdate: () => void = () => {};
   onError: (msg: string) => void = () => {};
   private watchId: number | null = null;
+  private nativeWatch: Promise<string> | null = null;
   private wakeLock: any = null;
   private dirty = 0;
 
@@ -70,6 +75,7 @@ export class Recorder {
   }
 
   private watch() {
+    if (isNative) return this.watchNative();
     if (!('geolocation' in navigator)) return this.onError('This device has no GPS / geolocation.');
     this.watchId = navigator.geolocation.watchPosition(
       (pos) => this.onFix(pos),
@@ -77,12 +83,38 @@ export class Recorder {
       { enableHighAccuracy: true, maximumAge: 0, timeout: 60000 },
     );
   }
+  private async watchNative() {
+    await ensureNotificationPermission();
+    if (this.state !== 'recording') return;
+    this.nativeWatch = BackgroundGeolocation.addWatcher(
+      {
+        backgroundTitle: 'Couloir is recording',
+        backgroundMessage: 'Recording your track. Tap to open.',
+        requestPermissions: true,
+        stale: false,
+        distanceFilter: 2,
+      },
+      (loc, err) => {
+        if (err) {
+          this.onError(err.code === 'NOT_AUTHORIZED'
+            ? 'Location permission denied. Allow it in Android Settings → Apps → Couloir → Permissions.'
+            : 'GPS: ' + err.message);
+          return;
+        }
+        if (loc) this.onFix({ coords: { latitude: loc.latitude, longitude: loc.longitude, accuracy: loc.accuracy, altitude: loc.altitude }, timestamp: loc.time ?? Date.now() });
+      },
+    );
+  }
+
   private unwatch() {
     if (this.watchId != null) navigator.geolocation.clearWatch(this.watchId);
     this.watchId = null;
+    const w = this.nativeWatch;
+    this.nativeWatch = null;
+    w?.then((id) => BackgroundGeolocation.removeWatcher({ id })).catch(() => {});
   }
 
-  private onFix(pos: GeolocationPosition) {
+  private onFix(pos: Fix) {
     this.lastFix = pos;
     if (this.state !== 'recording') return;
     const c = pos.coords;
@@ -104,6 +136,7 @@ export class Recorder {
 
   // Keep the screen (and therefore GPS in a browser) alive while recording.
   private async keepAwake() {
+    if (isNative) return; // not needed: the native service records with the screen off
     try {
       this.wakeLock = await (navigator as any).wakeLock?.request('screen');
     } catch {

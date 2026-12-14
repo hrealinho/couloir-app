@@ -134,6 +134,14 @@ async function answerModal(p, value) {
   await p.hover('#profile', { position: { x: 200, y: 70 } });
   await p.waitForTimeout(500);
   await p.screenshot({ path: path.join(OUT, '05-track.png') });
+  const fullH = await p.$eval('#sheet', (e) => e.offsetHeight);
+  await p.click('.sheet-grip');
+  await p.waitForTimeout(500);
+  const peekH = await p.$eval('#sheet', (e) => e.offsetHeight);
+  check('track sheet shrinks to profile-only', (await p.$eval('#sheet', (e) => e.classList.contains('peek'))) && peekH < fullH * 0.65 && (await p.isVisible('#profile')), `${fullH}px → ${peekH}px`);
+  await p.screenshot({ path: path.join(OUT, '05b-track-profile-only.png') });
+  await p.click('.sheet-grip');
+  await p.waitForTimeout(400);
   const [gpxDl] = await Promise.all([p.waitForEvent('download'), p.click('#t-gpx')]);
   const gpx = fs.readFileSync(await gpxDl.path(), 'utf8');
   check('GPX export', /<trkpt/.test(gpx) && /<ele>/.test(gpx), `${(gpx.match(/<trkpt/g) || []).length} points`);

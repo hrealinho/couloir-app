@@ -71,6 +71,37 @@ Then, with a connection:
 Open it once, allow location when asked, then download your areas in the
 **Offline** tab before you lose signal.
 
+## Android app (APK)
+
+The same app is also packaged as a native Android app (Capacitor, `android/`).
+The main difference from the web version is that **GPS recording keeps going
+with the screen off**. It runs as a foreground service and shows a
+"Couloir is recording" notification.
+
+`.github/workflows/android.yml` builds it on every push to `main`. With signing
+secrets set, it publishes a signed APK as a GitHub Release. The newest one is
+always at:
+
+**https://github.com/hrealinho/couloir-app/releases/latest/download/couloir.apk**
+
+To install: open that link on the phone, then open the downloaded file. The
+first time, Android asks you to allow installing apps from your browser.
+Updates install over the old version and keep your data, as long as they're
+signed with the same key.
+
+**Signing (one-time):** add two repository secrets in Settings → Secrets and
+variables → Actions:
+- `ANDROID_KEYSTORE_BASE64`: the keystore, base64-encoded
+- `ANDROID_KEYSTORE_PASSWORD`: its password (also used as the key password;
+  the key alias is `couloir`)
+
+Keep a backup of the keystore and password. Without them, a future update can't
+install over the existing app; you'd have to uninstall it, which deletes its
+data.
+
+Local build: `npm run build && npx cap sync android`, then open `android/` in
+Android Studio. The Capacitor CLI needs Node 24.
+
 ## How offline works
 
 | What | Where it lives |

@@ -181,12 +181,17 @@ export async function parseFit(buf: ArrayBuffer, fileName: string): Promise<Omit
 }
 
 export async function importFile(file: File, index: number): Promise<Track> {
-  const lower = file.name.toLowerCase();
+  // Decide by content, not name: phone file pickers (e.g. Google Drive) can
+  // hand over files without an extension.
+  const head = new Uint8Array(await file.slice(0, 512).arrayBuffer());
+  const isFit = head.length >= 12 && String.fromCharCode(...head.slice(8, 12)) === '.FIT';
+  const text = isFit ? '' : new TextDecoder().decode(head);
   let parsed;
-  if (lower.endsWith('.fit')) parsed = await parseFit(await file.arrayBuffer(), file.name);
-  else if (lower.endsWith('.gpx') || file.type.includes('gpx') || file.type.includes('xml'))
+  if (isFit) parsed = await parseFit(await file.arrayBuffer(), file.name);
+  else if (/<gpx[\s>]/i.test(text) || (/^\s*(\ufeff)?<\?xml/.test(text) && /\.gpx$/i.test(file.name)))
     parsed = parseGpx(await file.text(), file.name);
-  else throw new Error(`Unsupported file type: ${file.name} (use .gpx or .fit)`);
+  else if (/<gpx[\s>]/i.test(await file.slice(0, 8192).text())) parsed = parseGpx(await file.text(), file.name);
+  else throw new Error(`Not a GPX or FIT file: ${file.name}`);
   return { ...parsed, id: uid(), color: pickColor(index), createdAt: Date.now(), file };
 }
 

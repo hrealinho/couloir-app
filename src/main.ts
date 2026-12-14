@@ -14,6 +14,7 @@ import { planUrls, downloadRegion, deleteRegion, storageInfo, clearBrowseCache, 
 import { fmtDist, fmtEle, fmtDuration, fmtBytes, fmtCoord, esc } from './format';
 import { ICONS } from './icons';
 import { $, toast, ask, confirmDialog, shareOrDownload, haptic, debounce, throttle } from './ui';
+import { isNative, onBackButton } from './native';
 
 // ---------- state ----------
 const defaultUnits: LayerState['units'] = /^en-(US|LR|MM)$/.test(navigator.language) ? 'imperial' : 'metric';
@@ -118,6 +119,7 @@ function showSheet(name: SheetName | null) {
     b.classList.toggle('active', b.dataset.sheet === name || (name === 'track' && b.dataset.sheet === 'tracks')),
   );
   sheet.classList.toggle('open', !!name);
+  if (name !== 'track') sheet.classList.remove('peek');
   sheet.setAttribute('aria-hidden', String(!name));
   document.body.classList.toggle('sheet-open', !!name);
   $('#sheet-back').hidden = name !== 'track';
@@ -146,7 +148,17 @@ document.querySelectorAll<HTMLElement>('#toolbar [data-sheet]').forEach((b) =>
 $('#sheet-close').onclick = () => showSheet(null);
 $('#sheet-back').onclick = () => showSheet('tracks');
 
-// Swipe the sheet down to close it.
+// Sheet gestures. Swipe down to close. On a track, the first swipe down (or a
+// tap on the handle) shrinks the sheet to just the elevation profile so the
+// map gets the room; swipe up (or tap again) to bring the details back.
+function setPeek(on: boolean) {
+  if (openSheet !== 'track' || sheet.classList.contains('peek') === on) return;
+  sheet.classList.toggle('peek', on);
+  haptic(5);
+  const t = tracks.find((x) => x.id === openTrackId);
+  // re-fit the track into the map area that's now visible
+  if (t) setTimeout(() => fitTrack(t), 340);
+}
 {
   let y0: number | null = null, dy = 0;
   const head = sheet.querySelectorAll<HTMLElement>('.sheet-grip, .sheet-head');
@@ -159,15 +171,18 @@ $('#sheet-back').onclick = () => showSheet('tracks');
     });
     h.addEventListener('pointermove', (e) => {
       if (y0 == null) return;
-      dy = Math.max(0, e.clientY - y0);
-      sheet.style.transform = `translateY(${dy}px)`;
+      dy = e.clientY - y0;
+      sheet.style.transform = `translateY(${Math.max(0, dy)}px)`;
     });
     const end = () => {
       if (y0 == null) return;
       y0 = null;
       sheet.style.transition = '';
       sheet.style.transform = '';
-      if (dy > 70) showSheet(null);
+      const peek = sheet.classList.contains('peek');
+      if (Math.abs(dy) < 6 && openSheet === 'track') setPeek(!peek); // tap
+      else if (dy > 60) { if (openSheet === 'track' && !peek) setPeek(true); else showSheet(null); }
+      else if (dy < -40 && peek) setPeek(false);
     };
     h.addEventListener('pointerup', end);
     h.addEventListener('pointercancel', end);
@@ -378,6 +393,7 @@ function defaultRegionName() {
 
 function bindOffline() {
   storageInfo().then((s) => {
+    if (isNative) s.persisted = true; // app storage is private to the app and never auto-cleared
     const changed = s.usage !== storage.usage || s.persisted !== storage.persisted;
     storage = s;
     if (changed && openSheet === 'offline' && !dl) render();
@@ -554,7 +570,7 @@ async function trackSeriesWithSlope(t: Track) {
   return out;
 }
 
-const SWATCHES = ['#e6194b', '#ff7f00', '#f5c400', '#00a86b', '#00b5c8', '#3c78ff', '#a035d6', '#d6338a', '#13202e'];
+const SWATCHES = ['#e6194b', '#ff7f00', '#f5c400', '#00a86b', '#00b5c8', '#3c78ff', '#a035d6', '#d6338a', '#5b6b7c'];
 
 function renderTrack() {
   const t = tracks.find((x) => x.id === openTrackId);
@@ -569,27 +585,32 @@ function renderTrack() {
     return;
   }
   const s = t.stats;
+  const timeVal = s.duration ? fmtDuration(s.duration) : '–';
+  const ext = esc((t.fileName || '').split('.').pop()?.toUpperCase() || 'file');
   body.innerHTML = `
-    <div class="stats">
+    <div class="tstats">
       <div><b>${fmtDist(s.distance, units())}</b><small>distance</small></div>
-      <div><b>${fmtEle(s.gain, units())}</b><small>gain</small></div>
-      <div><b>${fmtEle(s.loss, units())}</b><small>loss</small></div>
+      <div><b>↑ ${fmtEle(s.gain, units())}</b><small>gain</small></div>
+      <div><b>↓ ${fmtEle(s.loss, units())}</b><small>loss</small></div>
       <div><b>${fmtEle(s.maxEle, units())}</b><small>high point</small></div>
       <div><b id="t-steep">…</b><small>steepest terrain</small></div>
-      <div><b>${s.duration ? fmtDuration(s.duration) : s.start ? '–' : SOURCE_LABEL[t.source]}</b><small>${s.start ? new Date(s.start).toLocaleDateString() : s.duration ? 'time' : 'type'}</small></div>
+      <div><b>${timeVal}</b><small>${s.start ? new Date(s.start).toLocaleDateString() : 'time'}</small></div>
     </div>
-    <div class="profile-wrap"><canvas class="profile" id="profile"></canvas></div>
-    <div class="legend small">${SLOPE_CLASSES.map((k) => `<span style="background:rgb(${k.color.slice(0, 3).join(',')});${k.min >= 40 ? 'color:#fff' : ''}">${k.min}°</span>`).join('')}<em>terrain under the track</em></div>
-    <div class="actions">
-      <button class="action" id="t-zoom">${ICONS.zoom}<span>Zoom to</span></button>
-      <button class="action" id="t-gpx">${ICONS.share}<span>Export GPX</span></button>
-      ${t.file ? `<button class="action" id="t-orig">${ICONS.file}<span>Original ${esc((t.fileName || '').split('.').pop()?.toUpperCase() || '')}</span></button>` : ''}
-      <button class="action" id="t-rename">${ICONS.edit}<span>Rename</span></button>
-      <button class="action danger" id="t-del">${ICONS.trash}<span>Delete</span></button>
+    <div class="profile-block">
+      <div class="profile-wrap"><canvas class="profile" id="profile"></canvas></div>
+      <div class="legend small" id="t-legend" hidden>${SLOPE_CLASSES.map((k) => `<span style="background:rgb(${k.color.slice(0, 3).join(',')});${k.min >= 40 ? 'color:#fff' : ''}">${k.min}°</span>`).join('')}<em>terrain steepness</em></div>
     </div>
-    <div class="swatches">${SWATCHES.map((c) => `<button data-color="${c}" class="${c === t.color ? 'on' : ''}" style="background:${c}" aria-label="Colour ${c}"></button>`).join('')}</div>
+    <div class="tactions">
+      <button id="t-zoom" aria-label="Zoom to track">${ICONS.zoom}<span>Zoom</span></button>
+      <button id="t-gpx" aria-label="Export GPX">${ICONS.share}<span>Export</span></button>
+      ${t.file ? `<button id="t-orig" aria-label="Share original file">${ICONS.file}<span>${ext}</span></button>` : ''}
+      <button id="t-color" aria-label="Track colour"><i class="cdot" style="background:${t.color}"></i><span>Colour</span></button>
+      <button id="t-rename" aria-label="Rename">${ICONS.edit}<span>Rename</span></button>
+      <button id="t-del" class="danger" aria-label="Delete">${ICONS.trash}<span>Delete</span></button>
+    </div>
+    <div class="swatches" id="t-swatches" hidden>${SWATCHES.map((c) => `<button data-color="${c}" class="${c === t.color ? 'on' : ''}" style="background:${c}" aria-label="Colour ${c}"></button>`).join('')}</div>
     ${t.waypoints.length ? `<div class="group"><h3>Waypoints</h3>${t.waypoints.map((w, i) => wptRow(w, i, false)).join('')}</div>` : ''}
-    <div class="note">${t.fileName ? `Imported from ${esc(t.fileName)} · ` : ''}${new Date(t.createdAt).toLocaleString()}</div>`;
+    <div class="note small">${t.fileName ? `From ${esc(t.fileName)} · ` : ''}added ${new Date(t.createdAt).toLocaleDateString()}</div>`;
 
   const canvas = $<HTMLCanvasElement>('#profile');
   const hover = (ll: [number, number] | null) =>
@@ -599,6 +620,8 @@ function renderTrack() {
   trackSeriesWithSlope(t).then((ser) => {
     if (openTrackId !== t.id || !document.body.contains(canvas)) return;
     drawProfile(canvas, ser, t.color, units(), hover);
+    const legend = document.getElementById('t-legend');
+    if (legend) legend.hidden = !ser.s.some((v) => v >= SLOPE_CLASSES[0].min);
     const steep = document.getElementById('t-steep');
     if (steep) steep.textContent = ser.maxSlope != null ? `${Math.round(ser.maxSlope)}°` : '–';
   }).catch(() => { const st = document.getElementById('t-steep'); if (st) st.textContent = '–'; });
@@ -615,6 +638,7 @@ function renderTrack() {
     mv.setTracks(tracks);
     render();
   };
+  $('#t-color').onclick = () => { const sw = $('#t-swatches'); sw.hidden = !sw.hidden; };
   body.querySelectorAll<HTMLElement>('[data-color]').forEach((b) => (b.onclick = async () => {
     t.color = b.dataset.color!;
     await put('tracks', t);
@@ -896,7 +920,8 @@ function updateRecPanel() {
   $('#rec-msg').textContent =
     rec.state === 'recording'
       ? acc ? `GPS ±${Math.round(acc)} m${acc > 50 ? ' · waiting for a better fix' : ''}` : 'Waiting for GPS…'
-      : rec.state === 'paused' ? 'Paused' : 'Keep Couloir open; the screen stays on';
+      : rec.state === 'paused' ? 'Paused'
+      : rec.background ? 'Keeps recording with the screen off' : 'Keep Couloir open; the screen stays on';
 }
 let lastEleSample = 0;
 rec.onUpdate = () => {
@@ -1064,6 +1089,18 @@ if ('serviceWorker' in navigator && import.meta.env.PROD) {
   });
 }
 navigator.storage?.persist?.();
+
+// Android back button: close the topmost thing that's open.
+onBackButton(() => {
+  const modal = document.querySelector<HTMLElement>('.modal-wrap.show');
+  if (modal) { (modal.querySelector('[data-x]') as HTMLElement | null)?.click(); return true; }
+  if (document.querySelector('.maplibregl-popup')) { document.querySelectorAll('.maplibregl-popup').forEach((p) => p.remove()); return true; }
+  if (openSheet === 'track') { showSheet('tracks'); return true; }
+  if (openSheet) { showSheet(null); return true; }
+  if (planner.active) { $('#pl-close').click(); return true; }
+  if (!$('#recpanel').hidden) { $('#recpanel').hidden = true; return true; }
+  return false;
+});
 
 // handle for automated tests
 (window as any).couloir = { map, mv, sampleTerrain, planner, nav };
