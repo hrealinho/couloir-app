@@ -286,7 +286,9 @@ async function answerModal(p, value) {
   const pyr = await p.evaluate(() => new Promise((r) => {
     const q = indexedDB.open('couloir');
     q.onsuccess = () => { const g = q.result.transaction('regions').objectStore('regions').getAll(); g.onsuccess = () => {
-      const reg = g.result.find((x) => x.bbox[0] > -10 && x.bbox[0] < 5); // the Pyrenees one r({ maxZ: Math.max(...reg.urls.filter((u) => u.includes('terrarium')).map((u) => +u.split('/terrarium/')[1].split('/')[0])), n: reg.urls.length, complete: reg.complete });
+      const reg = g.result.find((x) => x.bbox[0] > -10 && x.bbox[0] < 5); // the Pyrenees one
+      if (!reg) return r({ maxZ: -1, n: 0, complete: false });
+      r({ maxZ: Math.max(...reg.urls.filter((u) => u.includes('terrarium')).map((u) => +u.split('/terrarium/')[1].split('/')[0])), n: reg.urls.length, complete: reg.complete });
     }; };
   }));
   check('Pyrenees area downloaded with terrain to z12', pyr.maxZ === 12 && pyr.complete, `${pyr.n} tiles, terrain max z${pyr.maxZ}`);
