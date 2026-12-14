@@ -120,7 +120,6 @@ only needs the terrain tiles once.
 - **OpenTopoMap** is run by volunteers. Download trip-sized areas, not whole
   mountain ranges. For heavy use, set a commercial XYZ URL you hold a key for
   in Settings, or make a PMTiles file.
-- **USGS Topo / Imagery** cover the USA only and are public domain.
 - **Terrain**: AWS Terrain Tiles, which are about 10 m in the USA and 30 m or
   coarser in many other places. Slope angle can miss small steep features such
   as cliff bands, rollovers and gully walls. **It is not an avalanche hazard

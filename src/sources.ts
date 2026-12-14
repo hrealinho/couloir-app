@@ -15,14 +15,6 @@ export interface RasterSourceDef {
   coverage?: [number, number, number, number][];
 }
 
-// USA incl. Alaska, Hawaii and Puerto Rico (USGS The National Map).
-const USA: [number, number, number, number][] = [
-  [-125.5, 24, -66.5, 49.6],
-  [-170, 51, -129.5, 71.6],
-  [-161, 18.5, -154.5, 22.5],
-  [-68, 17.8, -65.2, 18.6],
-];
-
 export function covers(def: RasterSourceDef, lon: number, lat: number): boolean {
   return !def.coverage || def.coverage.some(([w, s, e, n]) => lon >= w && lon <= e && lat >= s && lat <= n);
 }
@@ -37,26 +29,6 @@ export const BASEMAPS: RasterSourceDef[] = [
     tileSize: 256,
     attribution: '© OpenStreetMap contributors, SRTM | © OpenTopoMap (CC-BY-SA)',
     note: 'Volunteer-run server: keep offline downloads small (a trip area, not a whole range).',
-  },
-  {
-    id: 'usgs-topo',
-    name: 'USGS Topo (USA)',
-    url: 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/{z}/{y}/{x}',
-    minzoom: 0,
-    maxzoom: 16,
-    tileSize: 256,
-    attribution: 'USGS The National Map',
-    coverage: USA,
-  },
-  {
-    id: 'usgs-imagery',
-    name: 'USGS Imagery + Topo (USA)',
-    url: 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryTopo/MapServer/tile/{z}/{y}/{x}',
-    minzoom: 0,
-    maxzoom: 16,
-    tileSize: 256,
-    attribution: 'USGS The National Map',
-    coverage: USA,
   },
 ];
 
