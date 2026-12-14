@@ -3,8 +3,8 @@
 // lives on the device.
 
 const DB_NAME = 'couloir';
-const DB_VERSION = 1;
-export type StoreName = 'tracks' | 'regions' | 'files' | 'kv';
+const DB_VERSION = 2; // 2: + trails (OSM path network per offline area)
+export type StoreName = 'tracks' | 'regions' | 'files' | 'kv' | 'trails';
 
 let dbp: Promise<IDBDatabase> | null = null;
 
@@ -18,6 +18,7 @@ function open(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains('regions')) db.createObjectStore('regions', { keyPath: 'id' });
       if (!db.objectStoreNames.contains('files')) db.createObjectStore('files', { keyPath: 'id' });
       if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv');
+      if (!db.objectStoreNames.contains('trails')) db.createObjectStore('trails', { keyPath: 'id' });
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);

@@ -18,6 +18,8 @@ export interface Region {
   done: number;
   failed: number;
   unreachable?: string[]; // hosts that never answered
+  wantTrails?: boolean; // also save the OSM trail network (offline route planning)
+  trails?: { ways: number; nodes: number }; // set once trail data is stored
   bytes: number;
   createdAt: number;
   complete: boolean;

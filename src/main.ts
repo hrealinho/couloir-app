@@ -10,6 +10,7 @@ import { Recorder } from './recorder';
 import { drawProfile, trackSeries, smoothSlopes, type Series } from './profile';
 import { Planner } from './plan';
 import { Navigator, cardinal, type NavTarget } from './nav';
+import { downloadTrails, deleteTrails } from './trails';
 import { planUrls, downloadRegion, deleteRegion, storageInfo, clearBrowseCache, type Region, type LayerPlan, type BBox } from './offline';
 import { fmtDist, fmtEle, fmtDuration, fmtBytes, fmtCoord, esc } from './format';
 import { ICONS } from './icons';
@@ -82,12 +83,6 @@ function checkCoverage() {
   });
 }
 
-mv.ready.then(() => {
-  mv.setTracks(tracks);
-  updateRecordingLine();
-  updateReadout();
-  applyLayers();
-});
 
 terrainSupported().then((ok) => {
   if (!ok) toast('This browser can’t draw slope maps. On iPhone, update to iOS 16.4 or later.', { ms: 10000 });
@@ -320,7 +315,7 @@ $<HTMLInputElement>('#file-map').onchange = async (e) => {
 // ---------- Offline ----------
 let dl: { region: Region; abort: AbortController } | null = null;
 let offMaxZoom = 15;
-const offLayers = { base: true, dem: true, pistes: layers.winter || layers.pistes };
+const offLayers = { base: true, dem: true, pistes: layers.winter || layers.pistes, trails: true };
 let storage = { usage: 0, quota: 0, persisted: false };
 
 function viewBBox(): BBox {
@@ -394,6 +389,8 @@ function offlineHtml() {
       <input type="checkbox" class="switch" id="off-dem" ${offLayers.dem ? 'checked' : ''}></label>
     <label class="row toggle"><div class="grow"><div class="title">Ski routes</div><div class="sub">OpenSnowMap winter overlay</div></div>
       <input type="checkbox" class="switch" id="off-pistes" ${offLayers.pistes ? 'checked' : ''}></label>
+    <label class="row toggle"><div class="grow"><div class="title">Trails</div><div class="sub">OpenStreetMap paths, for route planning with no signal</div></div>
+      <input type="checkbox" class="switch" id="off-trails" ${offLayers.trails ? 'checked' : ''}></label>
     <div class="estimate"><b>${area}</b> · ${urls.length.toLocaleString()} tiles · ≈ ${fmtBytes(est)}</div>
     ${tooMany ? `<div class="warn">That's too many tiles. Zoom in to a smaller area or choose less detail.</div>` : ''}
     ${baseNote && offLayers.base ? `<div class="note">${esc(baseNote)}</div>` : ''}
@@ -403,9 +400,9 @@ function offlineHtml() {
     ${regions.length ? regions.map((r) => `
       <div class="row">
         <div class="grow"><div class="title">${esc(r.name)}</div>
-          <div class="sub">${r.layers.join(' · ')} · ${new Date(r.createdAt).toLocaleDateString()}${r.complete ? '' : ` · <span class="incomplete">${r.done.toLocaleString()}/${r.urls.length.toLocaleString()} tiles</span>`}</div></div>
+          <div class="sub">${[...r.layers, ...(r.trails ? ['Trails'] : [])].join(' · ')} · ${new Date(r.createdAt).toLocaleDateString()}${r.wantTrails && !r.trails ? ' · <span class="incomplete">trails missing</span>' : ''}${r.complete ? '' : ` · <span class="incomplete">${r.done.toLocaleString()}/${r.urls.length.toLocaleString()} tiles</span>`}</div></div>
         <button class="icon-btn" data-show="${r.id}" aria-label="Show">${ICONS.zoom}</button>
-        ${r.complete || dl ? '' : `<button class="btn small" data-resume="${r.id}">Resume</button>`}
+        ${(r.complete && !(r.wantTrails && !r.trails)) || dl ? '' : `<button class="btn small" data-resume="${r.id}">Resume</button>`}
         <button class="icon-btn danger" data-del="${r.id}" aria-label="Delete">${ICONS.trash}</button>
       </div>`).join('') : '<div class="empty">No offline areas yet.</div>'}
   </div>
@@ -433,11 +430,13 @@ function bindOffline() {
   q('off-base')?.addEventListener('change', (e) => { offLayers.base = (e.target as HTMLInputElement).checked; render(); });
   q('off-dem')?.addEventListener('change', (e) => { offLayers.dem = (e.target as HTMLInputElement).checked; render(); });
   q('off-pistes')?.addEventListener('change', (e) => { offLayers.pistes = (e.target as HTMLInputElement).checked; render(); });
+  q('off-trails')?.addEventListener('change', (e) => { offLayers.trails = (e.target as HTMLInputElement).checked; });
   q('off-go')?.addEventListener('click', () => {
     const { plan, urls } = currentPlan();
     const region: Region = {
       id: uid(), name: q('off-name')!.value.trim() || defaultRegionName(), bbox: viewBBox(), maxzoom: offMaxZoom,
       layers: plan.map((p) => p.name), urls, done: 0, failed: 0, bytes: 0, createdAt: Date.now(), complete: false,
+      wantTrails: offLayers.trails,
     };
     regions.push(region);
     startDownload(region);
@@ -454,6 +453,7 @@ function bindOffline() {
     const r = regions.find((x) => x.id === b.dataset.del)!;
     if (!(await confirmDialog(`Delete “${r.name}”?`, 'Its map tiles will be removed from this device.'))) return;
     await deleteRegion(r, regions);
+    await deleteTrails(r.id).catch(() => {});
     regions = regions.filter((x) => x !== r);
     mv.setGeo('regions', regionsFC());
     render();
@@ -488,12 +488,26 @@ async function startDownload(region: Region) {
   mv.setGeo('regions', regionsFC());
   render();
   await downloadRegion(region, throttle(updateDlProgress, 250), dl.abort.signal);
+  // Trail network for offline route planning (one request for the whole area).
+  let trailsErr = '';
+  if (region.wantTrails && !region.trails && !dl.abort.signal.aborted) {
+    const txt = document.getElementById('dl-text');
+    if (txt) txt.textContent = 'Saving trails for offline route planning…';
+    try {
+      const t = await downloadTrails(region.id, region.bbox, dl.abort.signal);
+      region.trails = { ways: t.ways.length, nodes: t.ways.reduce((n, w) => n + w.n.length, 0) };
+    } catch (e: any) {
+      trailsErr = e?.message || String(e);
+    }
+    await put('regions', region);
+  }
   const stopped = dl.abort.signal.aborted;
   dl = null;
   updateDlProgress();
   haptic(30);
   toast(
-    region.complete ? `“${region.name}” is ready offline`
+    region.complete && trailsErr ? `Map saved, but trails couldn’t be downloaded (${trailsErr}). Tap Resume to retry.`
+      : region.complete ? `“${region.name}” is ready offline`
       : stopped ? 'Download paused. Tap Resume to continue.'
       : region.unreachable?.length ? `Couldn’t reach ${region.unreachable.join(', ')}. Other layers saved; tap Resume to retry.`
       : `Download incomplete: ${region.failed.toLocaleString()} tiles failed. Tap Resume to retry.`,
@@ -856,6 +870,7 @@ $('#navbar').onclick = (e) => {
 
 // ---------- Route planner ----------
 const planner = new Planner(mv);
+kv.get<boolean>('followTrails').then((v) => { if (v != null) { planner.followTrails = v; updatePlan(); } });
 function updatePlan() {
   const p = $('#planpanel');
   p.hidden = !planner.active;
@@ -864,7 +879,20 @@ function updatePlan() {
   if (!planner.active) return;
   const r = planner.result;
   const n = planner.pts.length;
-  $('#plan-hint').textContent = n === 0 ? 'Tap the map to add points' : n === 1 ? 'Tap to add the next point' : planner.busy ? 'Measuring…' : 'Drag points to adjust';
+  $('#plan-hint').textContent = n === 0 ? 'Tap the map to add points' : n === 1 ? 'Tap to add the next point'
+    : planner.routing ? 'Finding trail…' : planner.busy ? 'Measuring…' : 'Drag points to adjust';
+  const tb = $('#pl-trails');
+  tb.classList.toggle('on', planner.followTrails);
+  tb.setAttribute('aria-pressed', String(planner.followTrails));
+  tb.innerHTML = (planner.followTrails ? '✓ ' : '') + 'Follow trails';
+  const src = planner.sources();
+  const bits: string[] = [];
+  if (src.has('brouter')) bits.push('on trails (BRouter, online)');
+  if (src.has('osm')) bits.push('on trails (OpenStreetMap data on this phone)');
+  if (src.has('line-wanted')) bits.push(navigator.onLine
+    ? 'dashed: no trail found nearby, drawn straight'
+    : 'dashed: no offline trail data here. Download this area with “Trails” for offline routing');
+  $('#pl-src').textContent = n > 1 && planner.followTrails && bits.length ? 'Route ' + bits.join(' · ') : '';
   $('#pl-dist').textContent = r ? fmtDist(r.distance, units()) : '–';
   $('#pl-gain').textContent = r ? fmtEle(r.gain, units()) : '–';
   $('#pl-loss').textContent = r ? fmtEle(r.loss, units()) : '–';
@@ -874,7 +902,7 @@ function updatePlan() {
   $('#pl-note').textContent = r && r.over30 > 0 ? `Crosses ${fmtDist(r.over30, units())} of terrain 30° or steeper` : r ? 'Stays on terrain under 30°' : '';
   $<HTMLButtonElement>('#pl-undo').disabled = n === 0;
   $<HTMLButtonElement>('#pl-clear').disabled = n === 0;
-  $<HTMLButtonElement>('#pl-save').disabled = !r || planner.busy;
+  $<HTMLButtonElement>('#pl-save').disabled = !r || planner.busy || planner.routing > 0;
 }
 planner.onChange = updatePlan;
 $('#fab-plan').onclick = () => {
@@ -885,6 +913,11 @@ $('#fab-plan').onclick = () => {
   planner.start();
 };
 $('#pl-undo').onclick = () => planner.undo();
+$('#pl-trails').onclick = () => {
+  haptic(5);
+  planner.setFollowTrails(!planner.followTrails);
+  kv.set('followTrails', planner.followTrails);
+};
 $('#pl-clear').onclick = () => planner.clear();
 $('#pl-close').onclick = async () => {
   if (planner.pts.length > 1 && !(await confirmDialog('Discard this route?', '', 'Discard'))) return;
@@ -1130,6 +1163,15 @@ onBackButton(() => {
   if (planner.active) { $('#pl-close').click(); return true; }
   if (!$('#recpanel').hidden) { $('#recpanel').hidden = true; return true; }
   return false;
+});
+
+// Last: everything above is initialised before the map-ready work runs
+// (startup awaits can let the map finish loading part-way through this file).
+mv.ready.then(() => {
+  mv.setTracks(tracks);
+  updateRecordingLine();
+  updateReadout();
+  applyLayers();
 });
 
 // handle for automated tests

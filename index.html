@@ -42,7 +42,9 @@
 
     <div class="panel" id="planpanel" hidden>
       <div class="panel-head">
-        <b>Plan route</b><span class="panel-hint" id="plan-hint">Tap the map to add points</span>
+        <b>Plan route</b>
+        <button class="chip" id="pl-trails" aria-pressed="true">Follow trails</button>
+        <span class="panel-hint" id="plan-hint">Tap the map to add points</span>
       </div>
       <div class="stat-row">
         <div><b id="pl-dist">–</b><small>distance</small></div>
@@ -51,6 +53,7 @@
         <div><b id="pl-slope">–</b><small>steepest</small></div>
       </div>
       <div class="panel-note" id="pl-note"></div>
+      <div class="panel-note route-src" id="pl-src"></div>
       <div class="panel-buttons">
         <button class="btn" id="pl-undo">Undo</button>
         <button class="btn" id="pl-clear">Clear</button>

@@ -169,9 +169,16 @@ export class MapView {
           paint: { 'line-color': '#fff', 'line-width': 7 },
         },
         {
-          id: 'plan', type: 'line', source: 'plan', filter: ['==', ['geometry-type'], 'LineString'],
+          // legs that follow trails: solid
+          id: 'plan', type: 'line', source: 'plan', filter: ['!=', ['get', 'source'], 'line'],
           layout: { 'line-join': 'round', 'line-cap': 'round' },
-          paint: { 'line-color': '#7b2ff7', 'line-width': 3.5, 'line-dasharray': [2, 1] },
+          paint: { 'line-color': '#7b2ff7', 'line-width': 4 },
+        },
+        {
+          // straight legs: dashed
+          id: 'plan-straight', type: 'line', source: 'plan', filter: ['==', ['get', 'source'], 'line'],
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: { 'line-color': '#7b2ff7', 'line-width': 3.5, 'line-dasharray': [2, 1.5] },
         },
         {
           id: 'waypoints', type: 'circle', source: 'waypoints',
