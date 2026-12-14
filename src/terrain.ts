@@ -32,6 +32,18 @@ export function sampleTerrain(lon: number, lat: number, zoom: number) {
   return call<PointSample | null>('sample', { lon, lat, zoom });
 }
 
+export function terrainSupported() {
+  return call<boolean>('caps', {});
+}
+
+// Elevation and slope for many points (zoom 14 ≈ 10 m grid). NaN where there's no data.
+export async function sampleMany(points: [number, number][], zoom = 14): Promise<{ ele: number[]; slope: number[] }> {
+  const buf = await call<Float32Array>('sampleMany', { points, zoom });
+  const ele: number[] = [], slope: number[] = [];
+  for (let i = 0; i < points.length; i++) { ele.push(buf[i * 2]); slope.push(buf[i * 2 + 1]); }
+  return { ele, slope };
+}
+
 // terrain://{z}/{x}/{y}?mode=slope|aspect
 export function registerTerrainProtocol() {
   maplibregl.addProtocol('terrain', async (params) => {

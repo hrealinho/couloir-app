@@ -17,6 +17,7 @@ export interface Region {
   urls: string[];
   done: number;
   failed: number;
+  unreachable?: string[]; // hosts that never answered
   bytes: number;
   createdAt: number;
   complete: boolean;
@@ -65,7 +66,14 @@ export async function downloadRegion(
   region.failed = 0;
   region.bytes = 0;
 
+  // Give up on a server that never answers instead of retrying every tile.
+  const hostOk = new Map<string, number>();
+  const hostFail = new Map<string, number>();
+  const dead = new Set<string>();
+
   const one = async (url: string) => {
+    const host = new URL(url).host;
+    if (dead.has(host)) { region.failed++; return; }
     if (await offline.match(url, { ignoreVary: true })) return;
     const seen = await browse.match(url, { ignoreVary: true });
     if (seen) {
@@ -77,11 +85,12 @@ export async function downloadRegion(
       try {
         // cache:'no-store' tells our service worker not to also keep a copy in the browse cache
         const res = await fetch(url, { cache: 'no-store', signal });
-        if (res.status === 404) return; // genuinely no tile (e.g. ocean)
+        if (res.status === 404 || res.status === 204) return; // genuinely no tile (e.g. ocean)
         if (!res.ok) throw new Error(String(res.status));
         const blob = await res.blob();
         region.bytes += blob.size;
         await offline.put(url, new Response(blob, { headers: { 'content-type': res.headers.get('content-type') || 'image/png' } }));
+        hostOk.set(host, (hostOk.get(host) ?? 0) + 1);
         return;
       } catch (e) {
         if (signal.aborted) return;
@@ -89,6 +98,8 @@ export async function downloadRegion(
       }
     }
     region.failed++;
+    hostFail.set(host, (hostFail.get(host) ?? 0) + 1);
+    if (!hostOk.get(host) && hostFail.get(host)! >= 12) dead.add(host);
   };
 
   const worker = async () => {
@@ -104,6 +115,7 @@ export async function downloadRegion(
     }
   };
   await Promise.all(Array.from({ length: 6 }, worker));
+  region.unreachable = [...dead];
   region.complete = !signal.aborted && region.done >= region.urls.length && region.failed === 0;
   await put('regions', region);
   return region;

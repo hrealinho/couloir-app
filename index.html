@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
-    <meta name="theme-color" content="#14324f" />
+    <meta name="theme-color" content="#102a43" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -17,47 +17,86 @@
     <div id="map"></div>
     <div id="crosshair" aria-hidden="true"></div>
 
-    <div id="readout" title="Terrain at the centre crosshair">
-      <div class="r-main"><span id="r-ele">–</span><span id="r-slope"></span></div>
-      <div class="r-sub" id="r-coord"></div>
+    <div id="topbar">
+      <div id="readout" title="Terrain under the crosshair">
+        <div class="r-main"><span id="r-ele">–</span><span id="r-slope"></span></div>
+        <div class="r-sub" id="r-coord">&nbsp;</div>
+      </div>
+      <div id="netstate" hidden></div>
     </div>
-    <div id="netstate" hidden>Offline</div>
 
-    <div id="recpanel" hidden>
-      <div class="rec-stats">
+    <div id="navbar" hidden>
+      <div class="nav-arrow" id="nav-arrow"></div>
+      <div class="nav-text">
+        <div class="nav-name" id="nav-name"></div>
+        <div class="nav-detail" id="nav-detail"></div>
+      </div>
+      <button class="icon-btn" id="nav-stop" aria-label="Stop navigating"></button>
+    </div>
+
+    <div id="fabs">
+      <button class="fab" id="fab-slope" aria-label="Slope angle layer" title="Slope angle"></button>
+      <button class="fab" id="fab-pin" aria-label="Drop waypoint at crosshair" title="Drop waypoint"></button>
+      <button class="fab" id="fab-plan" aria-label="Plan a route" title="Plan route"></button>
+    </div>
+
+    <div class="panel" id="planpanel" hidden>
+      <div class="panel-head">
+        <b>Plan route</b><span class="panel-hint" id="plan-hint">Tap the map to add points</span>
+      </div>
+      <div class="stat-row">
+        <div><b id="pl-dist">–</b><small>distance</small></div>
+        <div><b id="pl-gain">–</b><small>gain</small></div>
+        <div><b id="pl-loss">–</b><small>loss</small></div>
+        <div><b id="pl-slope">–</b><small>steepest</small></div>
+      </div>
+      <div class="panel-note" id="pl-note"></div>
+      <div class="panel-buttons">
+        <button class="btn" id="pl-undo">Undo</button>
+        <button class="btn" id="pl-clear">Clear</button>
+        <button class="btn primary" id="pl-save">Save</button>
+        <button class="btn icon-only" id="pl-close" aria-label="Close planner"></button>
+      </div>
+    </div>
+
+    <div class="panel" id="recpanel" hidden>
+      <div class="panel-head"><b>Record</b><span class="panel-hint" id="rec-msg"></span></div>
+      <div class="stat-row">
         <div><b id="rec-time">0:00</b><small>time</small></div>
         <div><b id="rec-dist">0</b><small>distance</small></div>
         <div><b id="rec-gain">0</b><small>gain</small></div>
-        <div><b id="rec-ele">–</b><small>GPS elev</small></div>
+        <div><b id="rec-ele">–</b><small>elevation</small></div>
       </div>
-      <div class="rec-buttons">
-        <button id="rec-toggle" class="primary">Start</button>
-        <button id="rec-stop">Save</button>
-        <button id="rec-discard" class="danger">Discard</button>
-        <button id="rec-hide" aria-label="Hide">✕</button>
+      <div class="panel-buttons">
+        <button class="btn primary" id="rec-toggle">Start</button>
+        <button class="btn" id="rec-stop">Save</button>
+        <button class="btn danger" id="rec-discard">Discard</button>
+        <button class="btn icon-only" id="rec-hide" aria-label="Hide"></button>
       </div>
-      <div class="rec-msg" id="rec-msg"></div>
     </div>
 
-    <section id="sheet" hidden>
+    <section id="sheet" aria-hidden="true">
+      <div class="sheet-grip"></div>
       <div class="sheet-head">
+        <button class="icon-btn" id="sheet-back" aria-label="Back" hidden></button>
         <h2 id="sheet-title"></h2>
-        <button id="sheet-close" aria-label="Close">✕</button>
+        <button class="icon-btn" id="sheet-close" aria-label="Close"></button>
       </div>
       <div id="sheet-body"></div>
     </section>
 
     <nav id="toolbar">
-      <button data-sheet="layers"><span>◧</span>Layers</button>
-      <button data-sheet="offline"><span>⤓</span>Offline</button>
-      <button data-sheet="tracks"><span>〰</span>Tracks</button>
-      <button id="btn-record"><span class="rec-dot">●</span>Record</button>
-      <button data-sheet="settings"><span>⚙</span>Settings</button>
+      <button data-sheet="layers"><i data-icon="layers"></i>Layers</button>
+      <button data-sheet="offline"><i data-icon="download"></i>Offline</button>
+      <button data-sheet="tracks"><i data-icon="tracks"></i>Tracks</button>
+      <button id="btn-record"><i data-icon="record"></i>Record</button>
+      <button data-sheet="settings"><i data-icon="settings"></i>Settings</button>
     </nav>
 
-    <input type="file" id="file-tracks" accept=".gpx,.fit,application/gpx+xml,application/octet-stream" multiple hidden />
-    <input type="file" id="file-map" accept=".pmtiles" hidden />
-    <div id="toast" hidden></div>
+    <!-- No "accept" filter on purpose: iOS greys out .fit/.gpx files it doesn't recognise. -->
+    <input type="file" id="file-tracks" multiple hidden />
+    <input type="file" id="file-map" hidden />
+    <div id="toast" role="status"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

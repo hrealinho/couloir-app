@@ -3,18 +3,21 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 import './style.css';
 import { MapView, DEFAULT_LAYERS, registerMapFile, inspectPmtiles, emptyFC, type LayerState, type MapFile } from './map';
 import { BASEMAPS, PISTES, DEFAULT_DEM_URL, DEM_MAXZOOM, SLOPE_CLASSES, ASPECT_COLORS, ASPECT_NAMES } from './sources';
-import { configureTerrain, sampleTerrain } from './terrain';
+import { configureTerrain, sampleTerrain, sampleMany, terrainSupported } from './terrain';
 import { getAll, put, del, kv, uid } from './db';
-import { importFile, toGpx, trackBounds, computeStats, pickColor, type Track } from './tracks';
+import { importFile, toGpx, trackBounds, computeStats, pickColor, type Track, type Waypoint } from './tracks';
 import { Recorder } from './recorder';
-import { drawProfile } from './profile';
+import { drawProfile, trackSeries, smoothSlopes, type Series } from './profile';
+import { Planner } from './plan';
+import { Navigator, cardinal, type NavTarget } from './nav';
 import { planUrls, downloadRegion, deleteRegion, storageInfo, clearBrowseCache, type Region, type LayerPlan, type BBox } from './offline';
 import { fmtDist, fmtEle, fmtDuration, fmtBytes, fmtCoord, esc } from './format';
-
-const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector(sel) as T;
+import { ICONS } from './icons';
+import { $, toast, ask, confirmDialog, shareOrDownload, haptic, debounce, throttle } from './ui';
 
 // ---------- state ----------
-const layers: LayerState = { ...DEFAULT_LAYERS, ...((await kv.get<LayerState>('layers')) ?? {}) };
+const defaultUnits: LayerState['units'] = /^en-(US|LR|MM)$/.test(navigator.language) ? 'imperial' : 'metric';
+const layers: LayerState = { ...DEFAULT_LAYERS, units: defaultUnits, ...((await kv.get<LayerState>('layers')) ?? {}) };
 const demUrl = (await kv.get<string>('demUrl')) || DEFAULT_DEM_URL;
 const customBasemap = (await kv.get<string>('customBasemap')) || '';
 const view = await kv.get<{ center: [number, number]; zoom: number }>('view');
@@ -29,6 +32,15 @@ mv.files = files;
 const map = mv.map;
 const units = () => layers.units;
 
+// icons
+document.querySelectorAll<HTMLElement>('[data-icon]').forEach((el) => (el.innerHTML = (ICONS as any)[el.dataset.icon!]));
+$('#fab-slope').innerHTML = ICONS.slope;
+$('#fab-pin').innerHTML = ICONS.pin;
+$('#fab-plan').innerHTML = ICONS.route;
+for (const id of ['#sheet-close', '#rec-hide', '#pl-close', '#nav-stop']) $(id).innerHTML = ICONS.close;
+$('#sheet-back').innerHTML = ICONS.back;
+$('#pl-undo').innerHTML = ICONS.undo + 'Undo';
+
 const geolocate = new maplibregl.GeolocateControl({
   positionOptions: { enableHighAccuracy: true },
   trackUserLocation: true,
@@ -42,9 +54,21 @@ const saveView = debounce(() => {
   kv.set('view', { center: [c.lng, c.lat], zoom: map.getZoom() });
 }, 800);
 
+function applyLayers() {
+  mv.apply();
+  saveLayers();
+  $('#fab-slope').classList.toggle('on', layers.slope);
+}
+
 mv.ready.then(() => {
   mv.setTracks(tracks);
   updateRecordingLine();
+  updateReadout();
+  applyLayers();
+});
+
+terrainSupported().then((ok) => {
+  if (!ok) toast('This browser can’t draw slope maps. On iPhone, update to iOS 16.4 or later.', { ms: 10000 });
 });
 
 // ---------- terrain readout at the crosshair ----------
@@ -52,10 +76,11 @@ let readSeq = 0;
 const updateReadout = debounce(async () => {
   saveView();
   const c = map.getCenter();
-  $('#r-coord').textContent = fmtCoord(c.lng, c.lat);
   const seq = ++readSeq;
   const s = await sampleTerrain(c.lng, c.lat, Math.min(map.getZoom() + 1, DEM_MAXZOOM)).catch(() => null);
   if (seq !== readSeq) return;
+  // coordinates and terrain values change together, never out of step
+  $('#r-coord').textContent = fmtCoord(c.lng, c.lat);
   if (!s) {
     $('#r-ele').textContent = 'No terrain data';
     $('#r-slope').innerHTML = '';
@@ -63,45 +88,42 @@ const updateReadout = debounce(async () => {
   }
   $('#r-ele').textContent = fmtEle(s.elevation, units());
   const cls = SLOPE_CLASSES.find((k) => s.slope >= k.min && s.slope < k.max);
-  const bg = cls ? `rgba(${cls.color.slice(0, 3).join(',')},0.85)` : '#e8edf1';
-  const fg = cls && cls.min >= 40 ? '#fff' : '#000';
+  const bg = cls ? `rgb(${cls.color.slice(0, 3).join(',')})` : 'var(--chip)';
+  const fg = cls && cls.min >= 40 ? '#fff' : 'var(--ink)';
   $('#r-slope').innerHTML =
     `<span class="slope-chip" style="background:${bg};color:${fg}">${Math.round(s.slope)}°</span>` +
-    (s.slope >= 5 ? `<span>${ASPECT_NAMES[Math.round(s.aspect / 45) % 8]}</span>` : '');
-}, 150);
+    (s.slope >= 5 ? `<span class="aspect">${ASPECT_NAMES[Math.round(s.aspect / 45) % 8]}</span>` : '');
+}, 120);
 map.on('move', updateReadout);
-mv.ready.then(() => updateReadout());
 
 // ---------- online/offline badge ----------
-const net = () => ($('#netstate').hidden = navigator.onLine);
+const net = () => {
+  $('#netstate').hidden = navigator.onLine;
+  $('#netstate').innerHTML = ICONS.wifiOff + 'Offline';
+};
 addEventListener('online', net);
 addEventListener('offline', net);
 net();
-
-// ---------- toast ----------
-let toastT: any;
-function toast(msg: string, ms = 2800) {
-  const t = $('#toast');
-  t.textContent = msg;
-  t.hidden = false;
-  clearTimeout(toastT);
-  toastT = setTimeout(() => (t.hidden = true), ms);
-}
 
 // ---------- sheets ----------
 type SheetName = 'layers' | 'offline' | 'tracks' | 'settings' | 'track';
 let openSheet: SheetName | null = null;
 let openTrackId: string | null = null;
+const sheet = $('#sheet');
 
 function showSheet(name: SheetName | null) {
+  if (name && planner.active) planner.stop();
   openSheet = name;
   document.querySelectorAll<HTMLElement>('#toolbar [data-sheet]').forEach((b) =>
     b.classList.toggle('active', b.dataset.sheet === name || (name === 'track' && b.dataset.sheet === 'tracks')),
   );
-  $('#sheet').hidden = !name;
+  sheet.classList.toggle('open', !!name);
+  sheet.setAttribute('aria-hidden', String(!name));
+  document.body.classList.toggle('sheet-open', !!name);
+  $('#sheet-back').hidden = name !== 'track';
   mv.setGeo('regions', name === 'offline' ? regionsFC() : emptyFC());
   if (name !== 'track') mv.setGeo('cursor', emptyFC());
-  if (name) render();
+  if (name) { $('#sheet-body').scrollTop = 0; render(); }
 }
 
 function render() {
@@ -109,53 +131,96 @@ function render() {
   const title = $('#sheet-title');
   if (openSheet === 'layers') { title.textContent = 'Map layers'; body.innerHTML = layersHtml(); bindLayers(); }
   else if (openSheet === 'offline') { title.textContent = 'Offline maps'; body.innerHTML = offlineHtml(); bindOffline(); }
-  else if (openSheet === 'tracks') { title.textContent = 'Tracks & files'; body.innerHTML = tracksHtml(); bindTracks(); }
+  else if (openSheet === 'tracks') { title.textContent = 'Tracks & waypoints'; body.innerHTML = tracksHtml(); bindTracks(); }
   else if (openSheet === 'track') { renderTrack(); }
   else if (openSheet === 'settings') { title.textContent = 'Settings'; body.innerHTML = settingsHtml(); bindSettings(); }
 }
 
 document.querySelectorAll<HTMLElement>('#toolbar [data-sheet]').forEach((b) =>
-  b.addEventListener('click', () => showSheet(openSheet === b.dataset.sheet ? null : (b.dataset.sheet as SheetName))),
+  b.addEventListener('click', () => {
+    haptic(5);
+    const want = b.dataset.sheet as SheetName;
+    showSheet(openSheet === want || (openSheet === 'track' && want === 'tracks') ? null : want);
+  }),
 );
 $('#sheet-close').onclick = () => showSheet(null);
+$('#sheet-back').onclick = () => showSheet('tracks');
+
+// Swipe the sheet down to close it.
+{
+  let y0: number | null = null, dy = 0;
+  const head = sheet.querySelectorAll<HTMLElement>('.sheet-grip, .sheet-head');
+  head.forEach((h) => {
+    h.addEventListener('pointerdown', (e) => {
+      if ((e.target as HTMLElement).closest('button')) return;
+      y0 = e.clientY; dy = 0;
+      h.setPointerCapture(e.pointerId);
+      sheet.style.transition = 'none';
+    });
+    h.addEventListener('pointermove', (e) => {
+      if (y0 == null) return;
+      dy = Math.max(0, e.clientY - y0);
+      sheet.style.transform = `translateY(${dy}px)`;
+    });
+    const end = () => {
+      if (y0 == null) return;
+      y0 = null;
+      sheet.style.transition = '';
+      sheet.style.transform = '';
+      if (dy > 70) showSheet(null);
+    };
+    h.addEventListener('pointerup', end);
+    h.addEventListener('pointercancel', end);
+  });
+}
 
 // ---------- Layers ----------
-function toggle(key: keyof LayerState, label: string, sub = '', extra = '') {
-  return `<label class="row"><input type="checkbox" data-key="${key}" ${layers[key] ? 'checked' : ''}>
-    <div class="grow"><div class="title">${label}</div>${sub ? `<div class="sub">${sub}</div>` : ''}</div></label>${extra}`;
+function sw(key: keyof LayerState, label: string, sub = '', extra = '') {
+  return `<label class="row toggle"><div class="grow"><div class="title">${label}</div>${sub ? `<div class="sub">${sub}</div>` : ''}</div>
+    <input type="checkbox" class="switch" data-key="${key}" ${layers[key] ? 'checked' : ''}></label>${extra}`;
 }
+
+const THUMBS: Record<string, string> = {
+  opentopo: 'linear-gradient(135deg,#dfe8c9 0 30%,#c9dcae 30% 45%,#f3efe2 45% 70%,#cfe0f0 70%)',
+  'usgs-topo': 'linear-gradient(160deg,#f5f1e6 0 40%,#d8e6c4 40% 70%,#f5f1e6 70%)',
+  'usgs-imagery': 'linear-gradient(135deg,#4d5a3d,#7d8a63 40%,#a8a48a 60%,#e8ecee)',
+  custom: 'repeating-linear-gradient(45deg,#e8edf2 0 8px,#d6dee6 8px 16px)',
+  file: 'linear-gradient(135deg,#d9e4ef,#b8c9da)',
+};
 
 function layersHtml() {
   const bases = [
-    ...BASEMAPS.map((b) => ({ id: b.id, name: b.name })),
-    ...(customBasemap ? [{ id: 'custom', name: 'Custom tile URL' }] : []),
-    ...files.map((f) => ({ id: 'file:' + f.id, name: `${f.name} (on device)` })),
+    ...BASEMAPS.map((b) => ({ id: b.id, name: b.name.replace(/ \(.*\)$/, ''), sub: (b.name.match(/\((.*)\)/) || [])[1] || '', thumb: THUMBS[b.id] })),
+    ...(customBasemap ? [{ id: 'custom', name: 'Custom', sub: 'Your tile URL', thumb: THUMBS.custom }] : []),
+    ...files.map((f) => ({ id: 'file:' + f.id, name: f.name, sub: 'On device', thumb: THUMBS.file })),
   ];
   const slopeLegend = `<div class="legend">${SLOPE_CLASSES.map(
-    (k) => `<span style="background:rgba(${k.color.slice(0, 3).join(',')},0.8);${k.min >= 40 ? 'color:#fff' : ''}">${k.min}${k.max > 90 ? '+' : '–' + k.max}°</span>`,
+    (k) => `<span style="background:rgb(${k.color.slice(0, 3).join(',')});${k.min >= 40 ? 'color:#fff' : ''}">${k.min}${k.max > 90 ? '+' : '–' + k.max}°</span>`,
   ).join('')}</div>`;
   const aspectLegend = `<div class="legend">${ASPECT_COLORS.map(
     (c, i) => `<span style="background:rgb(${c.join(',')});color:#fff">${ASPECT_NAMES[i]}</span>`,
   ).join('')}</div>`;
   return `
+  <div class="group"><h3>Base map</h3>
+    <div class="cards">
+      ${bases.map((b) => `<label class="card ${layers.basemap === b.id ? 'sel' : ''}"><input type="radio" name="basemap" value="${esc(b.id)}" ${layers.basemap === b.id ? 'checked' : ''}>
+        <span class="thumb" style="background:${b.thumb}"></span><span class="card-name">${esc(b.name)}</span><span class="card-sub">${esc(b.sub)}</span></label>`).join('')}
+      <button class="card add" id="add-map-file"><span class="thumb">${ICONS.plus}</span><span class="card-name">Map file</span><span class="card-sub">.pmtiles</span></button>
+    </div>
+  </div>
   <div class="group"><h3>Avalanche terrain</h3>
-    ${toggle('slope', 'Slope angle', 'Shaded from 27°, computed on the device from elevation data', slopeLegend +
-      `<div class="field" style="margin-left:30px">Opacity <input type="range" min="0.2" max="1" step="0.05" value="${layers.slopeOpacity}" id="slope-op"></div>`)}
-    ${toggle('aspect', 'Slope aspect', 'Direction slopes face (slopes over 20°)', aspectLegend)}
+    ${sw('slope', 'Slope angle', 'Shaded from 27°', slopeLegend +
+      `<div class="slider-row"><span>Opacity</span><input type="range" min="0.2" max="1" step="0.05" value="${layers.slopeOpacity}" id="slope-op"></div>`)}
+    ${sw('aspect', 'Slope aspect', 'Which way slopes over 20° face', layers.aspect ? aspectLegend : '')}
   </div>
   <div class="group"><h3>Winter</h3>
-    ${toggle('winter', 'Winter map', 'Snow-toned topo, blue shading, ski touring routes and pistes')}
-    ${toggle('pistes', 'Ski routes overlay only', 'OpenSnowMap: pistes, nordic and ski touring routes from OSM')}
+    ${sw('winter', 'Winter map', 'Snow-toned topo, blue shading, ski routes')}
+    ${layers.winter ? '' : sw('pistes', 'Ski routes overlay', 'Ski touring, nordic and pistes (OpenSnowMap)')}
   </div>
   <div class="group"><h3>Terrain</h3>
-    ${toggle('hillshade', 'Hillshade')}
-    ${toggle('contours', 'Contour lines', layers.units === 'imperial' ? '40 ft at high zoom' : '10–20 m at high zoom')}
-    ${toggle('terrain3d', '3D terrain', 'Tilt with two fingers')}
-  </div>
-  <div class="group"><h3>Base map</h3>
-    ${bases.map((b) => `<label class="row"><input type="radio" name="basemap" value="${esc(b.id)}" ${layers.basemap === b.id ? 'checked' : ''}><div class="grow title">${esc(b.name)}</div></label>`).join('')}
-    <div class="btns"><button class="btn small" id="add-map-file">Add map file (.pmtiles)…</button></div>
-    <div class="note">Raster PMTiles files (e.g. made with <code>pmtiles extract</code>) are read straight from the device: good for large areas.</div>
+    ${sw('hillshade', 'Hillshade')}
+    ${sw('contours', 'Contour lines', layers.units === 'imperial' ? '40 ft interval up close' : '10–20 m interval up close')}
+    ${sw('terrain3d', '3D terrain', 'Tilt with two fingers')}
   </div>`;
 }
 
@@ -163,30 +228,38 @@ function bindLayers() {
   document.querySelectorAll<HTMLInputElement>('#sheet-body input[data-key]').forEach((el) =>
     el.addEventListener('change', () => {
       (layers as any)[el.dataset.key!] = el.checked;
-      mv.apply();
-      saveLayers();
+      applyLayers();
+      if (el.dataset.key === 'aspect' || el.dataset.key === 'winter') render();
     }),
   );
   document.querySelectorAll<HTMLInputElement>('#sheet-body input[name=basemap]').forEach((el) =>
     el.addEventListener('change', () => {
       layers.basemap = el.value;
-      mv.apply();
-      saveLayers();
+      applyLayers();
+      render();
     }),
   );
   $<HTMLInputElement>('#slope-op').oninput = (e) => {
     layers.slopeOpacity = +(e.target as HTMLInputElement).value;
-    mv.apply();
-    saveLayers();
+    applyLayers();
   };
   $('#add-map-file').onclick = () => $('#file-map').click();
 }
+
+$('#fab-slope').onclick = () => {
+  haptic();
+  layers.slope = !layers.slope;
+  applyLayers();
+  toast(layers.slope ? 'Slope angle on' : 'Slope angle off', { ms: 1200 });
+  if (openSheet === 'layers') render();
+};
 
 $<HTMLInputElement>('#file-map').onchange = async (e) => {
   const input = e.target as HTMLInputElement;
   const file = input.files?.[0];
   input.value = '';
   if (!file) return;
+  if (!file.name.toLowerCase().endsWith('.pmtiles')) return toast('Choose a .pmtiles file');
   try {
     const info = await inspectPmtiles(file);
     const f: MapFile = {
@@ -198,20 +271,19 @@ $<HTMLInputElement>('#file-map').onchange = async (e) => {
     files.push(f);
     registerMapFile(f);
     layers.basemap = 'file:' + f.id;
-    mv.apply();
-    saveLayers();
+    applyLayers();
     map.fitBounds(info.bounds as any, { padding: 20 });
     toast(`Added ${f.name} (${fmtBytes(f.size)})`);
     render();
   } catch (err: any) {
-    toast(err.message || String(err), 5000);
+    toast(err.message || String(err), { ms: 6000 });
   }
 };
 
 // ---------- Offline ----------
 let dl: { region: Region; abort: AbortController } | null = null;
 let offMaxZoom = 15;
-let offLayers = { base: true, dem: true, pistes: false };
+const offLayers = { base: true, dem: true, pistes: layers.winter || layers.pistes };
 let storage = { usage: 0, quota: 0, persisted: false };
 
 function viewBBox(): BBox {
@@ -222,13 +294,13 @@ function viewBBox(): BBox {
 function currentPlan(): { plan: LayerPlan[]; est: number; urls: string[] } {
   const plan: LayerPlan[] = [];
   const base = mv.basemapDef();
-  if (offLayers.base && base) plan.push({ name: base.name, template: base.url, minzoom: 0, maxzoom: Math.min(offMaxZoom, base.maxzoom), buffer: 0 });
+  if (offLayers.base && base) plan.push({ name: base.name.replace(/ \(.*\)$/, ''), template: base.url, minzoom: 0, maxzoom: Math.min(offMaxZoom, base.maxzoom), buffer: 0 });
   if (offLayers.dem) plan.push({ name: 'Terrain', template: demUrl, minzoom: 0, maxzoom: Math.min(offMaxZoom, DEM_MAXZOOM), buffer: 1 });
   if (offLayers.pistes) plan.push({ name: 'Ski routes', template: PISTES.url, minzoom: 0, maxzoom: Math.min(offMaxZoom, PISTES.maxzoom), buffer: 0 });
   const urls = planUrls(viewBBox(), plan);
-  // rough average tile sizes
+  const demPrefix = demUrl.split('{')[0];
   let est = 0;
-  for (const u of urls) est += u.startsWith(demUrl.split('{')[0]) ? 75e3 : u.includes('opensnowmap') ? 4e3 : 22e3;
+  for (const u of urls) est += u.startsWith(demPrefix) ? 75e3 : u.includes('opensnowmap') ? 4e3 : 22e3;
   return { plan, est, urls };
 }
 
@@ -242,53 +314,66 @@ function regionsFC(): GeoJSON.FeatureCollection {
   };
 }
 
+function areaKm2(b: BBox) {
+  const w = (b[2] - b[0]) * 111.32 * Math.cos((((b[1] + b[3]) / 2) * Math.PI) / 180);
+  return w * (b[3] - b[1]) * 110.57;
+}
+
 const MAX_TILES = 40000;
 function offlineHtml() {
   const base = mv.basemapDef();
   const { urls, est } = currentPlan();
   const tooMany = urls.length > MAX_TILES;
   const baseNote = BASEMAPS.find((b) => b.id === layers.basemap)?.note;
+  const a = areaKm2(viewBBox());
+  const area = layers.units === 'imperial' ? `${(a / 2.59).toFixed(a > 259 ? 0 : 1)} sq mi` : `${a.toFixed(a > 100 ? 0 : 1)} km²`;
+  const pct = dl ? Math.round((100 * dl.region.done) / Math.max(1, dl.region.urls.length)) : 0;
   return `
-  <div class="group"><h3>Download the area on screen</h3>
-    ${dl ? `
-      <div class="title">${esc(dl.region.name)}</div>
-      <div class="progress"><div id="dl-bar"></div></div>
-      <div class="sub" id="dl-text"></div>
-      <div class="btns"><button class="btn danger" id="dl-cancel">Stop</button></div>` : `
-      <div class="field">Name<input id="off-name" value="${esc(defaultRegionName())}"></div>
-      <div class="field">Most detail (zoom)
-        <select id="off-zoom">${[12, 13, 14, 15, 16, 17].map((z) => `<option value="${z}" ${z === offMaxZoom ? 'selected' : ''}>${z}${z === 15 ? ' (recommended)' : z === 12 ? ' (overview)' : ''}</option>`).join('')}</select></div>
-      <label class="row"><input type="checkbox" id="off-base" ${offLayers.base && base ? 'checked' : ''} ${base ? '' : 'disabled'}>
-        <div class="grow"><div class="title">Base map</div><div class="sub">${base ? esc(base.name) : 'Current base map is already a file on the device'}</div></div></label>
-      <label class="row"><input type="checkbox" id="off-dem" ${offLayers.dem ? 'checked' : ''}>
-        <div class="grow"><div class="title">Terrain</div><div class="sub">Needed for slope angle, aspect, hillshade, contours, 3D and elevation</div></div></label>
-      <label class="row"><input type="checkbox" id="off-pistes" ${offLayers.pistes ? 'checked' : ''}>
-        <div class="grow"><div class="title">Ski routes (winter)</div><div class="sub">OpenSnowMap overlay</div></div></label>
-      <div class="sub" style="margin:6px 0">${urls.length.toLocaleString()} tiles · about ${fmtBytes(est)}</div>
-      ${tooMany ? `<div class="warn">That's too many tiles. Zoom the map in to a smaller area or lower the detail.</div>` : ''}
-      ${baseNote && offLayers.base ? `<div class="note">${esc(baseNote)}</div>` : ''}
-      <div class="btns"><button class="btn primary" id="off-go" ${tooMany || !urls.length ? 'disabled' : ''}>Download</button></div>`}
-  </div>
+  ${dl ? `
+  <div class="group card-box">
+    <div class="title">Downloading “${esc(dl.region.name)}”</div>
+    <div class="progress"><div id="dl-bar" style="width:${pct}%"></div></div>
+    <div class="sub" id="dl-text"></div>
+    <div class="btns"><button class="btn danger" id="dl-cancel">Stop</button></div>
+  </div>` : `
+  <div class="group">
+    <h3>Download the area on screen</h3>
+    <div class="note">Move and zoom the map so your trip fills the screen (outlined areas are already saved).</div>
+    <div class="field"><span>Name</span><input id="off-name" value="${esc(defaultRegionName())}"></div>
+    <div class="field"><span>Detail</span>
+      <div class="seg" id="off-zoom">${[12, 13, 14, 15, 16].map((z) => `<button data-z="${z}" class="${z === offMaxZoom ? 'on' : ''}">${{ 12: 'Low', 13: 'Med', 14: 'High', 15: 'Max', 16: 'Ultra' }[z]}</button>`).join('')}</div>
+    </div>
+    <label class="row toggle"><div class="grow"><div class="title">Base map</div><div class="sub">${base ? esc(base.name) : 'Already a file on the device'}</div></div>
+      <input type="checkbox" class="switch" id="off-base" ${offLayers.base && base ? 'checked' : ''} ${base ? '' : 'disabled'}></label>
+    <label class="row toggle"><div class="grow"><div class="title">Terrain</div><div class="sub">For slope, aspect, contours, hillshade, 3D, elevation</div></div>
+      <input type="checkbox" class="switch" id="off-dem" ${offLayers.dem ? 'checked' : ''}></label>
+    <label class="row toggle"><div class="grow"><div class="title">Ski routes</div><div class="sub">OpenSnowMap winter overlay</div></div>
+      <input type="checkbox" class="switch" id="off-pistes" ${offLayers.pistes ? 'checked' : ''}></label>
+    <div class="estimate"><b>${area}</b> · ${urls.length.toLocaleString()} tiles · ≈ ${fmtBytes(est)}</div>
+    ${tooMany ? `<div class="warn">That's too many tiles. Zoom in to a smaller area or choose less detail.</div>` : ''}
+    ${baseNote && offLayers.base ? `<div class="note">${esc(baseNote)}</div>` : ''}
+    <button class="btn primary wide" id="off-go" ${tooMany || !urls.length ? 'disabled' : ''}>${ICONS.download} Download</button>
+  </div>`}
   <div class="group"><h3>Saved areas</h3>
     ${regions.length ? regions.map((r) => `
       <div class="row">
         <div class="grow"><div class="title">${esc(r.name)}</div>
-          <div class="sub">${r.urls.length.toLocaleString()} tiles · z${r.maxzoom} · ${r.layers.join(', ')}${r.complete ? '' : ` · <b style="color:#b26a00">incomplete (${r.done}/${r.urls.length})</b>`}</div></div>
-        <button class="btn small" data-show="${r.id}">Show</button>
+          <div class="sub">${r.layers.join(' · ')} · ${new Date(r.createdAt).toLocaleDateString()}${r.complete ? '' : ` · <span class="incomplete">${r.done.toLocaleString()}/${r.urls.length.toLocaleString()} tiles</span>`}</div></div>
+        <button class="icon-btn" data-show="${r.id}" aria-label="Show">${ICONS.zoom}</button>
         ${r.complete || dl ? '' : `<button class="btn small" data-resume="${r.id}">Resume</button>`}
-        <button class="btn small danger" data-del="${r.id}">Delete</button>
-      </div>`).join('') : '<div class="note">Nothing saved yet. Pan and zoom so your trip fills the screen, then download.</div>'}
+        <button class="icon-btn danger" data-del="${r.id}" aria-label="Delete">${ICONS.trash}</button>
+      </div>`).join('') : '<div class="empty">No offline areas yet.</div>'}
   </div>
+  ${files.length ? `<div class="group"><h3>Map files</h3>${files.map((f) => `<div class="row"><div class="grow"><div class="title">${esc(f.name)}</div><div class="sub">${fmtBytes(f.size)} · zoom ${f.minzoom}–${f.maxzoom}</div></div><button class="icon-btn danger" data-delfile="${f.id}" aria-label="Delete">${ICONS.trash}</button></div>`).join('')}</div>` : ''}
   <div class="group"><h3>Storage</h3>
-    <div class="sub">Using ${fmtBytes(storage.usage)}${storage.quota ? ` of ${fmtBytes(storage.quota)} available` : ''}.
-    ${storage.persisted ? 'Storage is persistent.' : '<b>Storage is not marked persistent.</b> The browser may clear it when space is low; on iPhone, add the app to the Home Screen.'}</div>
-    ${files.length ? `<div style="margin-top:8px">${files.map((f) => `<div class="row"><div class="grow"><div class="title">${esc(f.name)}</div><div class="sub">Map file · ${fmtBytes(f.size)} · z${f.minzoom}–${f.maxzoom}</div></div><button class="btn small danger" data-delfile="${f.id}">Delete</button></div>`).join('')}</div>` : ''}
+    <div class="meter"><div style="width:${storage.quota ? Math.max(1, (100 * storage.usage) / storage.quota) : 0}%"></div></div>
+    <div class="sub">${fmtBytes(storage.usage)} used${storage.quota ? ` of ${fmtBytes(storage.quota)}` : ''} · ${storage.persisted ? 'protected from automatic clean-up' : '<b>not protected</b>: on iPhone, add Couloir to your Home Screen'}</div>
   </div>`;
 }
 
 function defaultRegionName() {
   const c = map.getCenter();
-  return `Area ${c.lat.toFixed(2)}, ${c.lng.toFixed(2)}`;
+  return `Area near ${c.lat.toFixed(2)}, ${c.lng.toFixed(2)}`;
 }
 
 function bindOffline() {
@@ -298,7 +383,7 @@ function bindOffline() {
     if (changed && openSheet === 'offline' && !dl) render();
   });
   const q = (id: string) => document.getElementById(id) as HTMLInputElement | null;
-  q('off-zoom')?.addEventListener('change', (e) => { offMaxZoom = +(e.target as HTMLSelectElement).value; render(); });
+  document.querySelectorAll<HTMLElement>('#off-zoom button').forEach((b) => (b.onclick = () => { offMaxZoom = +b.dataset.z!; render(); }));
   q('off-base')?.addEventListener('change', (e) => { offLayers.base = (e.target as HTMLInputElement).checked; render(); });
   q('off-dem')?.addEventListener('change', (e) => { offLayers.dem = (e.target as HTMLInputElement).checked; render(); });
   q('off-pistes')?.addEventListener('change', (e) => { offLayers.pistes = (e.target as HTMLInputElement).checked; render(); });
@@ -321,7 +406,7 @@ function bindOffline() {
   body.querySelectorAll<HTMLElement>('[data-resume]').forEach((b) => (b.onclick = () => startDownload(regions.find((x) => x.id === b.dataset.resume)!)));
   body.querySelectorAll<HTMLElement>('[data-del]').forEach((b) => (b.onclick = async () => {
     const r = regions.find((x) => x.id === b.dataset.del)!;
-    if (!confirm(`Delete offline area "${r.name}"?`)) return;
+    if (!(await confirmDialog(`Delete “${r.name}”?`, 'Its map tiles will be removed from this device.'))) return;
     await deleteRegion(r, regions);
     regions = regions.filter((x) => x !== r);
     mv.setGeo('regions', regionsFC());
@@ -329,70 +414,95 @@ function bindOffline() {
   }));
   body.querySelectorAll<HTMLElement>('[data-delfile]').forEach((b) => (b.onclick = async () => {
     const f = files.find((x) => x.id === b.dataset.delfile)!;
-    if (!confirm(`Delete map file "${f.name}"?`)) return;
+    if (!(await confirmDialog(`Delete map file “${f.name}”?`))) return;
     await del('files', f.id);
     files = files.filter((x) => x !== f);
     mv.files = files;
-    if (layers.basemap === 'file:' + f.id) { layers.basemap = DEFAULT_LAYERS.basemap; mv.apply(); saveLayers(); }
+    if (layers.basemap === 'file:' + f.id) { layers.basemap = DEFAULT_LAYERS.basemap; applyLayers(); }
     render();
   }));
 }
 
 function updateDlProgress() {
-  if (!dl) return;
+  const badge = document.querySelector<HTMLElement>('#toolbar [data-sheet=offline]');
+  if (!dl) { badge?.removeAttribute('data-badge'); return; }
   const r = dl.region;
+  const pct = Math.floor((100 * r.done) / Math.max(1, r.urls.length));
+  badge?.setAttribute('data-badge', pct + '%');
   const bar = document.getElementById('dl-bar');
   const txt = document.getElementById('dl-text');
-  if (bar) bar.style.width = `${(100 * r.done) / Math.max(1, r.urls.length)}%`;
-  if (txt) txt.textContent = `${r.done.toLocaleString()} / ${r.urls.length.toLocaleString()} tiles · ${fmtBytes(r.bytes)} downloaded${r.failed ? ` · ${r.failed} failed` : ''}`;
+  if (bar) bar.style.width = `${pct}%`;
+  if (txt) txt.textContent = `${r.done.toLocaleString()} of ${r.urls.length.toLocaleString()} tiles · ${fmtBytes(r.bytes)}${r.failed ? ` · ${r.failed} failed` : ''}`;
 }
 
 async function startDownload(region: Region) {
-  if (!navigator.onLine) return toast('You are offline. Downloads need a connection.');
+  if (!navigator.onLine) return toast('You’re offline. Downloads need a connection.');
   navigator.storage?.persist?.();
   dl = { region, abort: new AbortController() };
   mv.setGeo('regions', regionsFC());
   render();
-  const throttled = throttle(updateDlProgress, 250);
-  await downloadRegion(region, throttled, dl.abort.signal);
+  await downloadRegion(region, throttle(updateDlProgress, 250), dl.abort.signal);
+  const stopped = dl.abort.signal.aborted;
   dl = null;
-  toast(region.complete ? `"${region.name}" is ready offline` : `"${region.name}" stopped: ${region.done}/${region.urls.length} tiles${region.failed ? `, ${region.failed} failed` : ''}`, 4000);
+  updateDlProgress();
+  haptic(30);
+  toast(
+    region.complete ? `“${region.name}” is ready offline`
+      : stopped ? 'Download paused. Tap Resume to continue.'
+      : region.unreachable?.length ? `Couldn’t reach ${region.unreachable.join(', ')}. Other layers saved; tap Resume to retry.`
+      : `Download incomplete: ${region.failed.toLocaleString()} tiles failed. Tap Resume to retry.`,
+    { ms: 6000 },
+  );
   if (openSheet === 'offline') render();
 }
 
 // ---------- Tracks ----------
+const PINS_ID = 'pins';
+function pinsTrack(): Track {
+  let t = tracks.find((x) => x.id === PINS_ID);
+  if (!t) {
+    t = {
+      id: PINS_ID, name: 'My waypoints', source: 'pins', segments: [], waypoints: [], color: '#ff3b30',
+      visible: true, createdAt: Date.now(), stats: computeStats([]),
+    };
+    tracks.unshift(t);
+  }
+  return t;
+}
+
 function statLine(t: Track) {
+  if (t.source === 'pins') return `${t.waypoints.length} waypoint${t.waypoints.length === 1 ? '' : 's'}`;
   const s = t.stats;
   const bits = [];
   if (s.distance) bits.push(fmtDist(s.distance, units()));
   if (s.gain) bits.push('↑ ' + fmtEle(s.gain, units()));
   if (s.duration) bits.push(fmtDuration(s.duration));
-  if (t.waypoints.length) bits.push(`${t.waypoints.length} waypoint${t.waypoints.length > 1 ? 's' : ''}`);
-  bits.push(t.source.toUpperCase());
+  if (t.waypoints.length) bits.push(`${t.waypoints.length} wpt`);
   return bits.join(' · ');
 }
 
+const SOURCE_LABEL: Record<Track['source'], string> = { gpx: 'GPX', fit: 'FIT', recorded: 'Recorded', planned: 'Planned', pins: 'Pins' };
+
 function tracksHtml() {
+  const list = [...tracks].sort((a, b) => (a.id === PINS_ID ? -1 : b.id === PINS_ID ? 1 : b.createdAt - a.createdAt));
   return `
   <div class="btns">
-    <button class="btn primary" id="tr-import">Import GPX / FIT…</button>
-    <button class="btn" id="tr-all">${tracks.some((t) => t.visible) ? 'Hide all' : 'Show all'}</button>
+    <button class="btn primary" id="tr-import">${ICONS.file} Import GPX / FIT</button>
+    ${tracks.length ? `<button class="btn" id="tr-all">${tracks.some((t) => t.visible) ? 'Hide all' : 'Show all'}</button>` : ''}
   </div>
-  <div class="note">Files are stored on this device, originals included. You can also drop files onto the map.</div>
-  <div class="group">
-  ${tracks.length ? tracks.map((t) => `
-    <div class="row">
-      <input type="checkbox" data-vis="${t.id}" ${t.visible ? 'checked' : ''}>
+  ${list.length ? `<div class="group">${list.map((t) => `
+    <div class="row track-row">
       <span class="swatch" style="background:${t.color}"></span>
-      <div class="grow" data-open="${t.id}" style="cursor:pointer"><div class="title">${esc(t.name)}</div><div class="sub">${statLine(t)}</div></div>
-      <button class="btn small" data-open="${t.id}">›</button>
-    </div>`).join('') : '<div class="note">No tracks yet.</div>'}
-  </div>`;
+      <div class="grow" data-open="${t.id}"><div class="title">${esc(t.name)}</div><div class="sub"><span class="tag">${SOURCE_LABEL[t.source]}</span>${statLine(t)}</div></div>
+      <input type="checkbox" class="switch" data-vis="${t.id}" ${t.visible ? 'checked' : ''} aria-label="Show on map">
+    </div>`).join('')}</div>` : `
+  <div class="empty big">${ICONS.tracks}<div>No tracks yet</div><p>Import GPX or FIT files from your watch, phone or other apps. Originals are kept on this device. You can also record a track, plan a route, or drop waypoints from the map.</p></div>`}`;
 }
 
 function bindTracks() {
   $('#tr-import').onclick = () => $('#file-tracks').click();
-  $('#tr-all').onclick = async () => {
+  const all = document.getElementById('tr-all');
+  if (all) all.onclick = async () => {
     const show = !tracks.some((t) => t.visible);
     for (const t of tracks) { t.visible = show; await put('tracks', t); }
     mv.setTracks(tracks);
@@ -408,78 +518,145 @@ function bindTracks() {
   body.querySelectorAll<HTMLElement>('[data-open]').forEach((el) => (el.onclick = () => openTrack(el.dataset.open!)));
 }
 
+function fitTrack(t: Track) {
+  const b = trackBounds(t);
+  if (!b) return;
+  const sheetH = sheet.classList.contains('open') && innerWidth < 760 ? sheet.offsetHeight : 0;
+  map.fitBounds([[b[0], b[1]], [b[2], b[3]]], {
+    padding: { top: 80, left: innerWidth >= 760 ? 420 : 30, right: 60, bottom: sheetH + 20 },
+    maxZoom: 15,
+    duration: 600,
+  });
+}
+
 function openTrack(id: string, fit = true) {
   openTrackId = id;
   const t = tracks.find((x) => x.id === id);
   if (!t) return;
   if (!t.visible) { t.visible = true; put('tracks', t); mv.setTracks(tracks); }
   showSheet('track');
-  if (fit) {
-    const b = trackBounds(t);
-    if (b) map.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: { top: 60, left: 30, right: 30, bottom: Math.min(innerHeight * 0.6, 420) }, maxZoom: 15 });
-  }
+  if (fit) requestAnimationFrame(() => fitTrack(t));
 }
+
+// Terrain slope along each track, computed once per session.
+const seriesCache = new Map<string, Series & { maxSlope: number | null }>();
+async function trackSeriesWithSlope(t: Track) {
+  const key = t.id + ':' + t.segments.reduce((n, s) => n + s.length, 0);
+  const hit = seriesCache.get(key);
+  if (hit) return hit;
+  const s = trackSeries(t);
+  const { slope, ele } = await sampleMany(s.ll, 14);
+  s.s = smoothSlopes(slope);
+  s.e = s.e.map((e, i) => (e != null ? e : Number.isFinite(ele[i]) ? ele[i] : null));
+  const finite = slope.filter(Number.isFinite);
+  const out = { ...s, maxSlope: finite.length ? Math.max(...finite) : null };
+  seriesCache.set(key, out);
+  return out;
+}
+
+const SWATCHES = ['#e6194b', '#ff7f00', '#f5c400', '#00a86b', '#00b5c8', '#3c78ff', '#a035d6', '#d6338a', '#13202e'];
 
 function renderTrack() {
   const t = tracks.find((x) => x.id === openTrackId);
   if (!t) return showSheet('tracks');
-  const s = t.stats;
   $('#sheet-title').textContent = t.name;
-  $('#sheet-body').innerHTML = `
+  const body = $('#sheet-body');
+  if (t.source === 'pins') {
+    body.innerHTML = `
+      ${t.waypoints.length ? '' : '<div class="empty">Tap the pin button on the map to drop a waypoint at the crosshair.</div>'}
+      <div class="group">${t.waypoints.map((w, i) => wptRow(w, i, true)).join('')}</div>`;
+    bindWpts(t);
+    return;
+  }
+  const s = t.stats;
+  body.innerHTML = `
     <div class="stats">
       <div><b>${fmtDist(s.distance, units())}</b><small>distance</small></div>
       <div><b>${fmtEle(s.gain, units())}</b><small>gain</small></div>
       <div><b>${fmtEle(s.loss, units())}</b><small>loss</small></div>
       <div><b>${fmtEle(s.maxEle, units())}</b><small>high point</small></div>
-      <div><b>${fmtEle(s.minEle, units())}</b><small>low point</small></div>
-      <div><b>${fmtDuration(s.duration)}</b><small>${s.start ? new Date(s.start).toLocaleDateString() : 'duration'}</small></div>
+      <div><b id="t-steep">…</b><small>steepest terrain</small></div>
+      <div><b>${s.duration ? fmtDuration(s.duration) : s.start ? '–' : SOURCE_LABEL[t.source]}</b><small>${s.start ? new Date(s.start).toLocaleDateString() : s.duration ? 'time' : 'type'}</small></div>
     </div>
-    <canvas class="profile" id="profile"></canvas>
-    <div class="btns">
-      <button class="btn" id="t-back">‹ All tracks</button>
-      <button class="btn" id="t-zoom">Zoom to</button>
-      <button class="btn" id="t-gpx">Export GPX</button>
-      ${t.file ? `<button class="btn" id="t-orig">Original ${esc((t.fileName || '').split('.').pop()?.toUpperCase() || '')}</button>` : ''}
-      <button class="btn" id="t-rename">Rename</button>
-      <input type="color" id="t-color" value="${t.color}" style="width:44px;height:38px;border:0;background:none">
-      <button class="btn danger" id="t-del">Delete</button>
+    <div class="profile-wrap"><canvas class="profile" id="profile"></canvas></div>
+    <div class="legend small">${SLOPE_CLASSES.map((k) => `<span style="background:rgb(${k.color.slice(0, 3).join(',')});${k.min >= 40 ? 'color:#fff' : ''}">${k.min}°</span>`).join('')}<em>terrain under the track</em></div>
+    <div class="actions">
+      <button class="action" id="t-zoom">${ICONS.zoom}<span>Zoom to</span></button>
+      <button class="action" id="t-gpx">${ICONS.share}<span>Export GPX</span></button>
+      ${t.file ? `<button class="action" id="t-orig">${ICONS.file}<span>Original ${esc((t.fileName || '').split('.').pop()?.toUpperCase() || '')}</span></button>` : ''}
+      <button class="action" id="t-rename">${ICONS.edit}<span>Rename</span></button>
+      <button class="action danger" id="t-del">${ICONS.trash}<span>Delete</span></button>
     </div>
-    ${t.waypoints.length ? `<div class="group"><h3>Waypoints</h3>${t.waypoints.map((w, i) => `<div class="row" data-wpt="${i}" style="cursor:pointer"><div class="grow"><div class="title">${esc(w.name)}</div><div class="sub">${w.ele != null ? fmtEle(w.ele, units()) + ' · ' : ''}${fmtCoord(w.lon, w.lat)}</div></div></div>`).join('')}</div>` : ''}
-    ${t.fileName ? `<div class="note">Imported from ${esc(t.fileName)} on ${new Date(t.createdAt).toLocaleDateString()}</div>` : ''}`;
-  requestAnimationFrame(() =>
-    drawProfile($<HTMLCanvasElement>('#profile'), t, units(), (ll) =>
-      mv.setGeo('cursor', ll ? { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: ll } }] } : emptyFC()),
-    ),
-  );
-  $('#t-back').onclick = () => showSheet('tracks');
-  $('#t-zoom').onclick = () => openTrack(t.id, true);
-  $('#t-gpx').onclick = () => download(new Blob([toGpx(t)], { type: 'application/gpx+xml' }), safeName(t.name) + '.gpx');
+    <div class="swatches">${SWATCHES.map((c) => `<button data-color="${c}" class="${c === t.color ? 'on' : ''}" style="background:${c}" aria-label="Colour ${c}"></button>`).join('')}</div>
+    ${t.waypoints.length ? `<div class="group"><h3>Waypoints</h3>${t.waypoints.map((w, i) => wptRow(w, i, false)).join('')}</div>` : ''}
+    <div class="note">${t.fileName ? `Imported from ${esc(t.fileName)} · ` : ''}${new Date(t.createdAt).toLocaleString()}</div>`;
+
+  const canvas = $<HTMLCanvasElement>('#profile');
+  const hover = (ll: [number, number] | null) =>
+    mv.setGeo('cursor', ll ? { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: ll } }] } : emptyFC());
+  const first = trackSeries(t);
+  requestAnimationFrame(() => drawProfile(canvas, first, t.color, units(), hover));
+  trackSeriesWithSlope(t).then((ser) => {
+    if (openTrackId !== t.id || !document.body.contains(canvas)) return;
+    drawProfile(canvas, ser, t.color, units(), hover);
+    const steep = document.getElementById('t-steep');
+    if (steep) steep.textContent = ser.maxSlope != null ? `${Math.round(ser.maxSlope)}°` : '–';
+  }).catch(() => { const st = document.getElementById('t-steep'); if (st) st.textContent = '–'; });
+
+  $('#t-zoom').onclick = () => fitTrack(t);
+  $('#t-gpx').onclick = () => shareOrDownload(new Blob([toGpx(t)], { type: 'application/gpx+xml' }), safeName(t.name) + '.gpx');
   const orig = document.getElementById('t-orig');
-  if (orig) orig.onclick = () => download(t.file!, t.fileName || safeName(t.name));
+  if (orig) orig.onclick = () => shareOrDownload(t.file!, t.fileName || safeName(t.name));
   $('#t-rename').onclick = async () => {
-    const n = prompt('Track name', t.name);
+    const n = await ask('Rename track', t.name);
     if (!n) return;
-    t.name = n.trim();
+    t.name = n;
     await put('tracks', t);
     mv.setTracks(tracks);
     render();
   };
-  $<HTMLInputElement>('#t-color').onchange = async (e) => {
-    t.color = (e.target as HTMLInputElement).value;
+  body.querySelectorAll<HTMLElement>('[data-color]').forEach((b) => (b.onclick = async () => {
+    t.color = b.dataset.color!;
     await put('tracks', t);
     mv.setTracks(tracks);
     render();
-  };
+  }));
   $('#t-del').onclick = async () => {
-    if (!confirm(`Delete "${t.name}"? This removes it from the device.`)) return;
+    if (!(await confirmDialog(`Delete “${t.name}”?`, 'This removes it and its original file from this device.'))) return;
     await del('tracks', t.id);
     tracks = tracks.filter((x) => x !== t);
     mv.setTracks(tracks);
     showSheet('tracks');
   };
-  $('#sheet-body').querySelectorAll<HTMLElement>('[data-wpt]').forEach((el) => (el.onclick = () => {
+  bindWpts(t);
+}
+
+function wptRow(w: Waypoint, i: number, editable: boolean) {
+  return `<div class="row">
+    <span class="dot"></span>
+    <div class="grow" data-wpt="${i}"><div class="title">${esc(w.name)}</div><div class="sub">${w.ele != null ? fmtEle(w.ele, units()) + ' · ' : ''}${fmtCoord(w.lon, w.lat)}</div></div>
+    <button class="icon-btn" data-go="${i}" aria-label="Navigate">${ICONS.nav}</button>
+    ${editable ? `<button class="icon-btn danger" data-wdel="${i}" aria-label="Delete">${ICONS.trash}</button>` : ''}
+  </div>`;
+}
+
+function bindWpts(t: Track) {
+  const body = $('#sheet-body');
+  body.querySelectorAll<HTMLElement>('[data-wpt]').forEach((el) => (el.onclick = () => {
     const w = t.waypoints[+el.dataset.wpt!];
     map.flyTo({ center: [w.lon, w.lat], zoom: Math.max(map.getZoom(), 14) });
+  }));
+  body.querySelectorAll<HTMLElement>('[data-go]').forEach((el) => (el.onclick = () => {
+    const w = t.waypoints[+el.dataset.go!];
+    startNav({ lon: w.lon, lat: w.lat, name: w.name, ele: w.ele });
+  }));
+  body.querySelectorAll<HTMLElement>('[data-wdel]').forEach((el) => (el.onclick = async () => {
+    const w = t.waypoints[+el.dataset.wdel!];
+    if (!(await confirmDialog(`Delete “${w.name}”?`))) return;
+    t.waypoints.splice(+el.dataset.wdel!, 1);
+    await put('tracks', t);
+    mv.setTracks(tracks);
+    render();
   }));
 }
 
@@ -487,6 +664,14 @@ async function importFiles(list: FileList | File[]) {
   let added = 0;
   let last: Track | null = null;
   for (const f of Array.from(list)) {
+    if (f.name.toLowerCase().endsWith('.pmtiles')) {
+      const dt = new DataTransfer();
+      dt.items.add(f);
+      const inp = $<HTMLInputElement>('#file-map');
+      inp.files = dt.files;
+      inp.dispatchEvent(new Event('change'));
+      continue;
+    }
     try {
       const t = await importFile(f, tracks.length);
       if (t.segments.some((sg) => sg.some((p) => p[2] == null)) && (await fillElevation(t.segments)))
@@ -496,7 +681,7 @@ async function importFiles(list: FileList | File[]) {
       added++;
       last = t;
     } catch (err: any) {
-      toast(`${f.name}: ${err.message || err}`, 5000);
+      toast(`${f.name}: ${err.message || err}`, { ms: 5000 });
     }
   }
   mv.setTracks(tracks);
@@ -509,45 +694,185 @@ $<HTMLInputElement>('#file-tracks').onchange = (e) => {
   if (input.files?.length) importFiles(input.files);
   input.value = '';
 };
-document.addEventListener('dragover', (e) => e.preventDefault());
+document.addEventListener('dragover', (e) => { e.preventDefault(); document.body.classList.add('dragging'); });
+document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) document.body.classList.remove('dragging'); });
 document.addEventListener('drop', (e) => {
   e.preventDefault();
-  const fl = e.dataTransfer?.files;
-  if (!fl?.length) return;
-  const pm = Array.from(fl).find((f) => f.name.toLowerCase().endsWith('.pmtiles'));
-  if (pm) {
-    const dt = new DataTransfer();
-    dt.items.add(pm);
-    const inp = $<HTMLInputElement>('#file-map');
-    inp.files = dt.files;
-    inp.dispatchEvent(new Event('change'));
-  }
-  const rest = Array.from(fl).filter((f) => !f.name.toLowerCase().endsWith('.pmtiles'));
-  if (rest.length) importFiles(rest);
+  document.body.classList.remove('dragging');
+  if (e.dataTransfer?.files?.length) importFiles(e.dataTransfer.files);
 });
 
-// Tap a track or waypoint on the map
+// ---------- Waypoints ----------
+$('#fab-pin').onclick = async () => {
+  const c = map.getCenter();
+  const s = await sampleTerrain(c.lng, c.lat, 14).catch(() => null);
+  const pins = pinsTrack();
+  haptic();
+  const name = await ask('New waypoint', `Waypoint ${pins.waypoints.length + 1}`);
+  if (name == null) return;
+  pins.waypoints.push({ lon: c.lng, lat: c.lat, ele: s ? Math.round(s.elevation) : null, name });
+  pins.visible = true;
+  await put('tracks', pins);
+  mv.setTracks(tracks);
+  toast(`Saved “${name}”`);
+  if (openSheet === 'tracks') render();
+};
+
+function waypointPopup(f: maplibregl.MapGeoJSONFeature) {
+  const p = f.properties as any;
+  const t = tracks.find((x) => x.id === p.id);
+  const w = t?.waypoints[p.i];
+  if (!t || !w) return;
+  const el = document.createElement('div');
+  el.className = 'pop';
+  el.innerHTML = `<div class="pop-title">${esc(w.name)}</div>
+    <div class="pop-sub">${w.ele != null ? fmtEle(w.ele, units()) + ' · ' : ''}${fmtCoord(w.lon, w.lat)}</div>
+    ${w.desc ? `<div class="pop-desc">${esc(w.desc)}</div>` : ''}
+    <div class="pop-btns"><button class="btn small primary" data-a="nav">${ICONS.nav} Go to</button>
+    ${t.source === 'pins' ? `<button class="btn small" data-a="ren">Rename</button><button class="btn small danger" data-a="del">Delete</button>` : ''}</div>`;
+  const pop = new maplibregl.Popup({ offset: 12, closeButton: false, maxWidth: '260px' }).setLngLat([w.lon, w.lat]).setDOMContent(el).addTo(map);
+  el.querySelector<HTMLElement>('[data-a=nav]')!.onclick = () => { pop.remove(); startNav({ lon: w.lon, lat: w.lat, name: w.name, ele: w.ele }); };
+  const ren = el.querySelector<HTMLElement>('[data-a=ren]');
+  if (ren) ren.onclick = async () => {
+    pop.remove();
+    const n = await ask('Rename waypoint', w.name);
+    if (!n) return;
+    w.name = n;
+    await put('tracks', t);
+    mv.setTracks(tracks);
+  };
+  const delBtn = el.querySelector<HTMLElement>('[data-a=del]');
+  if (delBtn) delBtn.onclick = async () => {
+    pop.remove();
+    if (!(await confirmDialog(`Delete “${w.name}”?`))) return;
+    t.waypoints.splice(p.i, 1);
+    await put('tracks', t);
+    mv.setTracks(tracks);
+  };
+}
+
+// ---------- Navigate to a waypoint ----------
+const nav = new Navigator();
+let navEle: number | null = null;
+let navEleAt = 0;
+function startNav(t: NavTarget) {
+  haptic();
+  showSheet(null);
+  nav.start(t);
+  geolocate.trigger();
+}
+function updateNav() {
+  const bar = $('#navbar');
+  bar.hidden = !nav.target;
+  document.body.classList.toggle('navigating', !!nav.target);
+  if (!nav.target) { mv.setGeo('nav', emptyFC()); return; }
+  $('#nav-name').textContent = nav.target.name;
+  const info = nav.info();
+  if (!info) {
+    $('#nav-detail').textContent = nav.error ? `GPS: ${nav.error}` : 'Waiting for GPS…';
+    $('#nav-arrow').innerHTML = ICONS.nav;
+    $('#nav-arrow').style.transform = '';
+    mv.setGeo('nav', emptyFC());
+    return;
+  }
+  // Elevation where you are, from terrain data (GPS altitude is often poor).
+  if (Date.now() - navEleAt > 10000) {
+    navEleAt = Date.now();
+    sampleTerrain(info.here[0], info.here[1], 14).then((s) => { navEle = s?.elevation ?? nav.pos?.coords.altitude ?? null; updateNav(); }).catch(() => {});
+  }
+  const climb = nav.target.ele != null && navEle != null ? nav.target.ele - navEle : null;
+  const arrived = info.distance < Math.max(25, info.accuracy);
+  $('#nav-detail').innerHTML = arrived
+    ? '<b>You’ve arrived</b>'
+    : `<b>${fmtDist(info.distance, units())}</b> · ${Math.round(info.bearing)}° ${cardinal(info.bearing)}` +
+      (climb != null && Math.abs(climb) >= 10 ? ` · ${climb > 0 ? '↑' : '↓'} ${fmtEle(Math.abs(climb), units())}` : '');
+  $('#nav-arrow').innerHTML = `<svg viewBox="0 0 24 24" width="26" height="26"><path d="M12 2 19 21 12 17 5 21Z" fill="currentColor"/></svg>`;
+  $('#nav-arrow').style.transform = `rotate(${info.bearing - map.getBearing()}deg)`;
+  mv.setGeo('nav', { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: [info.here, info.there] } }] });
+}
+nav.onUpdate = updateNav;
+map.on('rotate', () => nav.target && updateNav());
+$('#nav-stop').onclick = () => { nav.stop(); haptic(); };
+$('#navbar').onclick = (e) => {
+  if ((e.target as HTMLElement).closest('button') || !nav.target) return;
+  const info = nav.info();
+  if (info) map.fitBounds(new maplibregl.LngLatBounds(info.here, info.here).extend(info.there), { padding: 90, maxZoom: 16 });
+  else map.flyTo({ center: [nav.target.lon, nav.target.lat] });
+};
+
+// ---------- Route planner ----------
+const planner = new Planner(mv);
+function updatePlan() {
+  const p = $('#planpanel');
+  p.hidden = !planner.active;
+  $('#fab-plan').classList.toggle('on', planner.active);
+  document.body.classList.toggle('planning', planner.active);
+  if (!planner.active) return;
+  const r = planner.result;
+  const n = planner.pts.length;
+  $('#plan-hint').textContent = n === 0 ? 'Tap the map to add points' : n === 1 ? 'Tap to add the next point' : planner.busy ? 'Measuring…' : 'Drag points to adjust';
+  $('#pl-dist').textContent = r ? fmtDist(r.distance, units()) : '–';
+  $('#pl-gain').textContent = r ? fmtEle(r.gain, units()) : '–';
+  $('#pl-loss').textContent = r ? fmtEle(r.loss, units()) : '–';
+  const ms = r?.maxSlope;
+  const cls = ms != null ? SLOPE_CLASSES.find((k) => ms >= k.min && ms < k.max) : null;
+  $('#pl-slope').innerHTML = ms != null ? `<span class="slope-chip" style="background:${cls ? `rgb(${cls.color.slice(0, 3).join(',')})` : 'var(--chip)'};color:${cls && cls.min >= 40 ? '#fff' : 'var(--ink)'}">${Math.round(ms)}°</span>` : '–';
+  $('#pl-note').textContent = r && r.over30 > 0 ? `Crosses ${fmtDist(r.over30, units())} of terrain 30° or steeper` : r ? 'Stays on terrain under 30°' : '';
+  $<HTMLButtonElement>('#pl-undo').disabled = n === 0;
+  $<HTMLButtonElement>('#pl-clear').disabled = n === 0;
+  $<HTMLButtonElement>('#pl-save').disabled = !r || planner.busy;
+}
+planner.onChange = updatePlan;
+$('#fab-plan').onclick = () => {
+  haptic();
+  if (planner.active) return planner.stop();
+  showSheet(null);
+  $('#recpanel').hidden = true;
+  planner.start();
+};
+$('#pl-undo').onclick = () => planner.undo();
+$('#pl-clear').onclick = () => planner.clear();
+$('#pl-close').onclick = async () => {
+  if (planner.pts.length > 1 && !(await confirmDialog('Discard this route?', '', 'Discard'))) return;
+  planner.stop();
+};
+$('#pl-save').onclick = async () => {
+  const r = planner.result;
+  if (!r) return;
+  const name = await ask('Save route', `Route ${new Date().toLocaleDateString()}`);
+  if (name == null) return;
+  const t: Track = {
+    id: uid(), name, source: 'planned', segments: [r.points], waypoints: [], color: '#7b2ff7',
+    visible: true, createdAt: Date.now(), stats: computeStats([r.points]),
+  };
+  await put('tracks', t);
+  tracks.unshift(t);
+  mv.setTracks(tracks);
+  planner.stop();
+  haptic(30);
+  openTrack(t.id, false);
+};
+
+// ---------- Map taps ----------
 map.on('click', (e) => {
+  if (planner.active) {
+    haptic(5);
+    planner.add([e.lngLat.lng, e.lngLat.lat]);
+    return;
+  }
   const feats = map.queryRenderedFeatures(
-    [[e.point.x - 8, e.point.y - 8], [e.point.x + 8, e.point.y + 8]],
+    [[e.point.x - 10, e.point.y - 10], [e.point.x + 10, e.point.y + 10]],
     { layers: ['waypoints', 'tracks'] },
   );
-  const f = feats[0];
+  const f = feats.find((x) => x.layer.id === 'waypoints') || feats[0];
   if (!f) return;
-  if (f.layer.id === 'waypoints') {
-    const p = f.properties as any;
-    new maplibregl.Popup({ offset: 10 })
-      .setLngLat((f.geometry as GeoJSON.Point).coordinates as [number, number])
-      .setHTML(`<b>${esc(p.name)}</b>${p.desc ? `<br>${esc(p.desc)}` : ''}${p.ele != null && p.ele !== 'null' ? `<br>${fmtEle(+p.ele, units())}` : ''}`)
-      .addTo(map);
-  } else {
-    openTrack((f.properties as any).id, false);
-  }
+  if (f.layer.id === 'waypoints') waypointPopup(f);
+  else openTrack((f.properties as any).id, false);
 });
 
 // ---------- Recording ----------
 const rec = new Recorder();
-let recTimer: any;
+let recDemEle: number | null = null;
 function updateRecordingLine() {
   const segs = rec.segments.filter((s) => s.length > 1);
   mv.setGeo('recording', segs.length ? {
@@ -561,28 +886,43 @@ function updateRecPanel() {
   $('#rec-time').textContent = rec.state === 'idle' ? '0:00' : fmtDuration(elapsed);
   $('#rec-dist').textContent = fmtDist(st.distance, units());
   $('#rec-gain').textContent = fmtEle(st.gain, units());
-  $('#rec-ele').textContent = fmtEle(rec.lastFix?.coords.altitude ?? null, units());
+  $('#rec-ele').textContent = fmtEle(recDemEle ?? rec.lastFix?.coords.altitude ?? null, units());
   $('#rec-toggle').textContent = rec.state === 'recording' ? 'Pause' : rec.state === 'paused' ? 'Resume' : 'Start';
   $('#rec-stop').hidden = rec.state === 'idle';
   $('#rec-discard').hidden = rec.state === 'idle';
   $('#btn-record').classList.toggle('recording', rec.state === 'recording');
+  $('#btn-record').classList.toggle('paused', rec.state === 'paused');
   const acc = rec.lastFix?.coords.accuracy;
   $('#rec-msg').textContent =
     rec.state === 'recording'
-      ? acc ? `GPS accuracy ±${Math.round(acc)} m${acc > 50 ? ' (waiting for a better fix)' : ''}` : 'Waiting for GPS…'
-      : rec.state === 'paused' ? 'Paused' : 'Keep this app open while recording. The screen stays on.';
+      ? acc ? `GPS ±${Math.round(acc)} m${acc > 50 ? ' · waiting for a better fix' : ''}` : 'Waiting for GPS…'
+      : rec.state === 'paused' ? 'Paused' : 'Keep Couloir open; the screen stays on';
 }
-rec.onUpdate = () => { updateRecPanel(); updateRecordingLine(); };
+let lastEleSample = 0;
+rec.onUpdate = () => {
+  updateRecPanel();
+  updateRecordingLine();
+  const f = rec.lastFix;
+  if (f && Date.now() - lastEleSample > 5000) {
+    lastEleSample = Date.now();
+    sampleTerrain(f.coords.longitude, f.coords.latitude, 14).then((s) => { if (s) { recDemEle = s.elevation; updateRecPanel(); } }).catch(() => {});
+  }
+};
 rec.onError = (m) => ($('#rec-msg').textContent = m);
-recTimer = setInterval(() => rec.state === 'recording' && updateRecPanel(), 1000);
+setInterval(() => rec.state === 'recording' && updateRecPanel(), 1000);
 document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && rec.reacquireWake());
 
 $('#btn-record').onclick = () => {
-  $('#recpanel').hidden = !$('#recpanel').hidden;
+  haptic(5);
+  if (planner.active) planner.stop();
+  const p = $('#recpanel');
+  p.hidden = !p.hidden;
+  if (!p.hidden) showSheet(null);
   updateRecPanel();
 };
 $('#rec-hide').onclick = () => ($('#recpanel').hidden = true);
 $('#rec-toggle').onclick = () => {
+  haptic(25);
   if (rec.state === 'recording') rec.pause();
   else {
     rec.start();
@@ -590,65 +930,73 @@ $('#rec-toggle').onclick = () => {
   }
 };
 $('#rec-stop').onclick = async () => {
-  const name = prompt('Name this track', `Track ${new Date(rec.startedAt || Date.now()).toLocaleString()}`);
+  const name = await ask('Save recording', `Track ${new Date(rec.startedAt || Date.now()).toLocaleDateString()}`);
   if (name === null) return;
   const segs = await rec.stop();
   if (!segs.length) return toast('Nothing recorded (no GPS points)');
   await fillElevation(segs);
   const t: Track = {
-    id: uid(), name: name.trim() || 'Track', source: 'recorded', segments: segs, waypoints: [],
+    id: uid(), name, source: 'recorded', segments: segs, waypoints: [],
     color: pickColor(tracks.length), visible: true, createdAt: Date.now(), stats: computeStats(segs),
   };
   await put('tracks', t);
   tracks.unshift(t);
   mv.setTracks(tracks);
   $('#recpanel').hidden = true;
+  haptic(30);
   openTrack(t.id);
 };
 $('#rec-discard').onclick = async () => {
-  if (confirm('Discard this recording?')) await rec.discard();
+  if (await confirmDialog('Discard this recording?', 'The track will be lost.', 'Discard')) await rec.discard();
 };
 if (await rec.restore()) {
   $('#recpanel').hidden = false;
-  toast('An unfinished recording was restored. Tap Resume to continue.', 5000);
+  toast('Your unfinished recording was restored. Tap Resume to continue.', { ms: 6000 });
 }
+await nav.restore();
 
 // ---------- Settings ----------
 function settingsHtml() {
   return `
   <div class="group"><h3>Units</h3>
-    <label class="row"><input type="radio" name="units" value="metric" ${layers.units === 'metric' ? 'checked' : ''}><div class="grow title">Metric (m, km)</div></label>
-    <label class="row"><input type="radio" name="units" value="imperial" ${layers.units === 'imperial' ? 'checked' : ''}><div class="grow title">Imperial (ft, mi)</div></label>
+    <div class="seg" id="set-units">
+      <button data-u="metric" class="${layers.units === 'metric' ? 'on' : ''}">Metric · m, km</button>
+      <button data-u="imperial" class="${layers.units === 'imperial' ? 'on' : ''}">Imperial · ft, mi</button>
+    </div>
   </div>
   <div class="group"><h3>Custom base map</h3>
-    <div class="field">XYZ tile URL with {z}/{x}/{y}, e.g. a provider you have a key for
-      <input id="set-custom" placeholder="https://…/{z}/{x}/{y}.png" value="${esc(customBasemap)}"></div>
+    <div class="field"><span>XYZ tile URL with {z}/{x}/{y}, e.g. from a provider you have a key for</span>
+      <input id="set-custom" placeholder="https://…/{z}/{x}/{y}.png" value="${esc(customBasemap)}" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
   </div>
   <div class="group"><h3>Elevation data</h3>
-    <div class="field">Terrarium-encoded elevation tiles (slope, aspect, hillshade, contours and 3D all use these)
-      <input id="set-dem" value="${esc(demUrl)}"></div>
+    <div class="field"><span>Terrarium-encoded elevation tiles. Slope, aspect, hillshade, contours and 3D all use these.</span>
+      <input id="set-dem" value="${esc(demUrl)}" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
   </div>
-  <div class="btns"><button class="btn primary" id="set-save">Save & reload</button></div>
+  <button class="btn primary wide" id="set-save">Save & reload</button>
   <div class="group"><h3>Storage</h3>
-    <div class="btns"><button class="btn" id="set-clear">Clear browsing tile cache</button></div>
-    <div class="note">Removes tiles kept from casual browsing. Offline areas you downloaded are kept.</div>
+    <button class="btn" id="set-clear">Clear browsing cache</button>
+    <div class="note">Removes map tiles kept from casual browsing. Offline areas you downloaded are kept.</div>
   </div>
-  <div class="group"><h3>About</h3>
-    <div class="note">Couloir works with no signal. Maps you have downloaded, your tracks and files, GPS, and all terrain analysis run on the device.
-    Slope angle is computed from ~10–30 m elevation data and can miss small, steep features such as cliff bands, rollovers and gully walls. It does not assess avalanche hazard: check your local avalanche forecast and use your own judgement.<br><br>
-    Data: © OpenStreetMap contributors, OpenTopoMap (CC-BY-SA), USGS, OpenSnowMap, Mapzen/AWS Terrain Tiles (SRTM, NED, ETOPO1, EU-DEM and others).</div>
+  <div class="group about"><h3>About</h3>
+    <p><b>Couloir</b> works with no signal: maps you've downloaded, your tracks and files, GPS, and all terrain analysis stay on this device.</p>
+    <p class="warn">Slope angle comes from ~10–30 m elevation data and can miss small steep features such as cliff bands, rollovers and gully walls. It is not an avalanche forecast: check your local avalanche centre and use your own judgement.</p>
+    <p class="note">Data: © OpenStreetMap contributors · OpenTopoMap (CC-BY-SA) · USGS The National Map · OpenSnowMap · Terrain Tiles on AWS (SRTM, USGS NED/3DEP, EU-DEM, ETOPO1 and others).</p>
   </div>`;
 }
 function bindSettings() {
+  let u = layers.units;
+  document.querySelectorAll<HTMLElement>('#set-units button').forEach((b) => (b.onclick = () => {
+    u = b.dataset.u as LayerState['units'];
+    document.querySelectorAll('#set-units button').forEach((x) => x.classList.toggle('on', x === b));
+  }));
   $('#set-save').onclick = async () => {
-    const u = (document.querySelector('input[name=units]:checked') as HTMLInputElement).value as LayerState['units'];
-    layers.units = u;
     const custom = $<HTMLInputElement>('#set-custom').value.trim();
     const dem = $<HTMLInputElement>('#set-dem').value.trim() || DEFAULT_DEM_URL;
-    if (custom && !/\{z\}.*\{x\}.*\{y\}|\{z\}.*\{y\}.*\{x\}/.test(custom)) return toast('Tile URL must contain {z}, {x} and {y}');
+    if (custom && !['{z}', '{x}', '{y}'].every((k) => custom.includes(k))) return toast('Tile URL must contain {z}, {x} and {y}');
+    layers.units = u;
     await kv.set('customBasemap', custom);
     await kv.set('demUrl', dem);
-    if (custom && layers.basemap !== 'custom' && custom !== customBasemap) layers.basemap = 'custom';
+    if (custom && custom !== customBasemap) layers.basemap = 'custom';
     if (!custom && layers.basemap === 'custom') layers.basemap = DEFAULT_LAYERS.basemap;
     await saveLayers();
     location.reload();
@@ -659,43 +1007,48 @@ function bindSettings() {
   };
 }
 
+// ---------- first run ----------
+if (!(await kv.get('welcomed'))) {
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-wrap';
+  wrap.innerHTML = `<div class="modal welcome">
+    <div class="welcome-icon"><img src="./icons/icon.svg" alt=""></div>
+    <h2>Couloir</h2>
+    <p class="lead">Backcountry maps that work with no signal.</p>
+    <ul>
+      <li>${ICONS.download}<span><b>Download before you go.</b> Frame your trip on the map, then save it in <i>Offline</i>.</span></li>
+      <li>${ICONS.slope}<span><b>Slope angle & winter layers</b> are computed on your phone, so they work anywhere you've downloaded terrain.</span></li>
+      <li>${ICONS.tracks}<span><b>Bring your GPX & FIT files</b>, record tracks, plan routes and drop waypoints.</span></li>
+    </ul>
+    <button class="btn primary wide" id="welcome-go">Get started</button>
+  </div>`;
+  document.body.appendChild(wrap);
+  requestAnimationFrame(() => wrap.classList.add('show'));
+  wrap.querySelector<HTMLElement>('#welcome-go')!.onclick = () => {
+    kv.set('welcomed', true);
+    wrap.classList.remove('show');
+    setTimeout(() => wrap.remove(), 200);
+  };
+}
+
 // ---------- helpers ----------
 // Fill in missing elevations (no GPS altitude, or a file without <ele>) from the
 // on-device terrain data, so gain/loss and the profile still work offline.
 async function fillElevation(segs: Track['segments']): Promise<boolean> {
-  let changed = false;
-  for (const seg of segs)
-    for (const p of seg)
-      if (p[2] == null) {
-        const s = await sampleTerrain(p[0], p[1], 14).catch(() => null);
-        if (s) { p[2] = Math.round(s.elevation * 10) / 10; changed = true; }
-      }
+  const missing: [number, number][] = [];
+  segs.forEach((seg) => seg.forEach((p) => p[2] == null && missing.push([p[0], p[1]])));
+  if (!missing.length) return false;
+  const { ele } = await sampleMany(missing, 14).catch(() => ({ ele: [] as number[] }));
+  let k = 0, changed = false;
+  segs.forEach((seg) => seg.forEach((p) => {
+    if (p[2] != null) return;
+    const e = ele[k++];
+    if (Number.isFinite(e)) { p[2] = Math.round(e * 10) / 10; changed = true; }
+  }));
   return changed;
-}
-
-function download(blob: Blob, name: string) {
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = name;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 function safeName(s: string) {
   return s.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '_') || 'track';
-}
-function debounce<A extends unknown[]>(fn: (...a: A) => void, ms: number) {
-  let t: any;
-  return (...a: A) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
-}
-function throttle<A extends unknown[]>(fn: (...a: A) => void, ms: number) {
-  let last = 0, t: any;
-  return (...a: A) => {
-    const now = Date.now();
-    clearTimeout(t);
-    if (now - last >= ms) { last = now; fn(...a); } else t = setTimeout(() => { last = Date.now(); fn(...a); }, ms);
-  };
 }
 
 // Re-estimate the download size as the map moves while the Offline sheet is open.
@@ -703,8 +1056,14 @@ map.on('moveend', debounce(() => openSheet === 'offline' && !dl && render(), 300
 
 // ---------- service worker (offline app + tile cache) ----------
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
+  const hadController = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.register('./sw.js').catch((e) => console.warn('SW registration failed', e));
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadController) toast('Couloir was updated', { action: 'Reload', onAction: () => location.reload() });
+    else toast('Couloir is ready to work offline');
+  });
 }
 navigator.storage?.persist?.();
-void recTimer;
-(window as any).couloir = { map, mv, sampleTerrain };
+
+// handle for automated tests
+(window as any).couloir = { map, mv, sampleTerrain, planner, nav };

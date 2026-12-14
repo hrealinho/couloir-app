@@ -1,0 +1,253 @@
+// End-to-end check of Couloir in a real browser (Chromium via Playwright),
+// including a fully offline restart: web server stopped and no internet.
+//
+//   npm run build && npm run test:e2e
+//
+// Needs the `playwright` package (npm i -D playwright && npx playwright install chromium).
+// Screenshots go to tests/out/.
+const { chromium } = require('playwright');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const ROOT = path.join(__dirname, '..');
+const OUT = path.join(__dirname, 'out');
+const FIX = path.join(__dirname, 'fixtures');
+const PORT = 4174;
+const URL = `http://localhost:${PORT}/`;
+const PROFILE = path.join(OUT, 'profile');
+const proxy = process.env.HTTPS_PROXY ? { server: process.env.HTTPS_PROXY, bypass: 'localhost,127.0.0.1' } : undefined;
+// Maroon Bells, Colorado: steep terrain for slope checks.
+const AREA = { center: [-106.955, 39.08], zoom: 13 };
+
+let failures = 0;
+const results = [];
+function check(name, ok, detail = '') {
+  results.push(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `  (${detail})` : ''}`);
+  if (!ok) failures++;
+  console.log(results[results.length - 1]);
+}
+
+function serve() {
+  const p = spawn(process.execPath, [path.join(ROOT, 'node_modules/vite/bin/vite.js'), 'preview', '--port', String(PORT), '--strictPort'], { cwd: ROOT, stdio: 'ignore' });
+  return new Promise((resolve) => {
+    const t0 = Date.now();
+    const poll = () => fetch(URL).then(() => resolve(p)).catch(() => (Date.now() - t0 > 15000 ? resolve(p) : setTimeout(poll, 200)));
+    poll();
+  });
+}
+
+const text = (p, sel) => p.textContent(sel).then((t) => (t || '').replace(/\s+/g, ' ').trim());
+const tracksInDb = (p) => p.evaluate(() => new Promise((r) => {
+  const q = indexedDB.open('couloir');
+  q.onsuccess = () => { const g = q.result.transaction('tracks').objectStore('tracks').getAll(); g.onsuccess = () => r(g.result); };
+}));
+async function answerModal(p, value) {
+  await p.waitForSelector('.modal-wrap.show .modal-input');
+  if (value != null) await p.fill('.modal-input', value);
+  await p.click('.modal-wrap.show .btn.primary');
+  await p.waitForSelector('.modal-wrap', { state: 'detached' });
+}
+
+(async () => {
+  fs.rmSync(OUT, { recursive: true, force: true });
+  fs.mkdirSync(OUT, { recursive: true });
+  let server = await serve();
+  const errors = [];
+
+  // ---------------- online session ----------------
+  let ctx = await chromium.launchPersistentContext(PROFILE, {
+    viewport: { width: 400, height: 820 }, deviceScaleFactor: 2, proxy,
+    permissions: ['geolocation'], geolocation: { latitude: 39.075, longitude: -106.965, accuracy: 6 },
+  });
+  let p = ctx.pages()[0];
+  p.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
+  p.on('console', (m) => m.type() === 'error' && !/Failed to load resource|ERR_|status of 40/.test(m.text()) && errors.push(m.text()));
+
+  await p.goto(URL);
+  await p.waitForSelector('.modal.welcome');
+  check('first run shows welcome', true);
+  await p.screenshot({ path: path.join(OUT, '01-welcome.png') });
+  await p.click('#welcome-go');
+  await p.evaluate(() => navigator.serviceWorker.ready);
+  await p.reload();
+  await p.waitForFunction(() => window.couloir);
+  check('service worker controls the page', await p.evaluate(() => !!navigator.serviceWorker.controller));
+  check('welcome not shown again', !(await p.$('.modal.welcome')));
+
+  await p.evaluate((a) => window.couloir.map.jumpTo(a), AREA);
+  await p.waitForFunction(() => document.querySelector('#r-coord').textContent.includes('39.08000') && /\d m|\d ft/.test(document.querySelector('#r-ele').textContent), null, { timeout: 20000 });
+  check('crosshair readout shows elevation + slope', /°/.test(await text(p, '#readout')), await text(p, '#readout'));
+
+  await p.click('#fab-slope');
+  check('slope button turns layer on', await p.evaluate(() => window.couloir.map.getLayoutProperty('slope', 'visibility') === 'visible'));
+  await p.waitForTimeout(4000);
+  await p.screenshot({ path: path.join(OUT, '02-slope.png') });
+
+  // Slope tiles should be continuous across tile edges: compare slope just either side of a z14 tile boundary.
+  const seam = await p.evaluate(async () => {
+    const z = 14, n = 2 ** z, x = Math.floor(((-106.955 + 180) / 360) * n) + 1;
+    const lonEdge = (x / n) * 360 - 180, px = 360 / n / 256;
+    const out = [];
+    for (let k = 0; k < 12; k++) {
+      const lat = 39.07 + k * 0.002;
+      const l = await window.couloir.sampleTerrain(lonEdge - px * 0.5, lat, z);
+      const r = await window.couloir.sampleTerrain(lonEdge + px * 0.5, lat, z);
+      const l2 = await window.couloir.sampleTerrain(lonEdge - px * 1.5, lat, z);
+      out.push([Math.abs(l.slope - r.slope), Math.abs(l2.slope - l.slope)]);
+    }
+    const across = out.reduce((s, d) => s + d[0], 0) / out.length;
+    const inside = out.reduce((s, d) => s + d[1], 0) / out.length;
+    return { across, inside };
+  });
+  check('slope continuous across tile edges', seam.across < Math.max(3, seam.inside * 3), `edge Δ ${seam.across.toFixed(2)}° vs interior Δ ${seam.inside.toFixed(2)}°`);
+
+  // Layers sheet
+  await p.click('[data-sheet=layers]');
+  await p.waitForSelector('#sheet.open');
+  await p.waitForTimeout(400);
+  await p.screenshot({ path: path.join(OUT, '03-layers.png') });
+  await p.click('label.toggle:has(input[data-key=winter])');
+  await p.click('label.toggle:has(input[data-key=contours])');
+  check('winter + contours on', await p.evaluate(() => {
+    const m = window.couloir.map;
+    return m.getLayoutProperty('contour-lines', 'visibility') === 'visible' && m.getLayoutProperty('pistes', 'visibility') === 'visible';
+  }));
+  await p.click('#sheet-close');
+  await p.waitForSelector('#sheet:not(.open)');
+  await p.waitForTimeout(2500);
+  await p.screenshot({ path: path.join(OUT, '04-winter.png') });
+
+  // Import tracks
+  await p.setInputFiles('#file-tracks', [path.join(FIX, 'hike.gpx'), path.join(FIX, 'tour.fit'), path.join(FIX, 'no-elevation.gpx')]);
+  await p.waitForFunction(() => document.querySelectorAll('.track-row').length === 3, null, { timeout: 15000 });
+  const list = await text(p, '#sheet-body');
+  check('GPX + FIT imported', /Test Ridge Hike/.test(list) && /Alpine skiing/.test(list), '3 files');
+  let db = await tracksInDb(p);
+  const noEle = db.find((t) => /no elevation/.test(t.name));
+  check('missing elevations filled from terrain', noEle && noEle.segments[0].every((pt) => pt[2] != null) && noEle.stats.gain > 50, `gain ${Math.round(noEle?.stats.gain)} m`);
+  check('original files stored', db.filter((t) => t.file).length === 3);
+
+  await p.click('.track-row:has-text("Alpine skiing") .grow');
+  await p.waitForFunction(() => /\d+°/.test(document.querySelector('#t-steep')?.textContent || ''), null, { timeout: 15000 });
+  check('track detail: steepest terrain computed', true, await text(p, '#t-steep'));
+  await p.hover('#profile', { position: { x: 200, y: 70 } });
+  await p.waitForTimeout(500);
+  await p.screenshot({ path: path.join(OUT, '05-track.png') });
+  const [gpxDl] = await Promise.all([p.waitForEvent('download'), p.click('#t-gpx')]);
+  const gpx = fs.readFileSync(await gpxDl.path(), 'utf8');
+  check('GPX export', /<trkpt/.test(gpx) && /<ele>/.test(gpx), `${(gpx.match(/<trkpt/g) || []).length} points`);
+  const [origDl] = await Promise.all([p.waitForEvent('download'), p.click('#t-orig')]);
+  check('original FIT download is byte-identical', Buffer.compare(fs.readFileSync(await origDl.path()), fs.readFileSync(path.join(FIX, 'tour.fit'))) === 0);
+  await p.click('#t-rename');
+  await answerModal(p, 'Spring tour');
+  check('rename via dialog', (await text(p, '#sheet-title')) === 'Spring tour');
+  await p.click('#sheet-close');
+
+  // Waypoint + navigation
+  await p.evaluate(() => window.couloir.map.jumpTo({ center: [-106.9601, 39.0812], zoom: 14 }));
+  await p.click('#fab-pin');
+  await answerModal(p, 'Couloir top');
+  db = await tracksInDb(p);
+  const pins = db.find((t) => t.id === 'pins');
+  check('drop waypoint at crosshair', pins?.waypoints?.[0]?.name === 'Couloir top' && pins.waypoints[0].ele > 3000, `${Math.round(pins?.waypoints?.[0]?.ele)} m`);
+  await p.waitForTimeout(500);
+  const c = await p.evaluate(() => { const m = window.couloir.map; const pt = m.project(m.getCenter()); return [pt.x, pt.y]; });
+  await p.mouse.click(c[0], c[1]);
+  await p.waitForSelector('.pop [data-a=nav]');
+  check('tap waypoint shows popup', /Couloir top/.test(await text(p, '.pop')));
+  await p.click('.pop [data-a=nav]');
+  await p.waitForFunction(() => /\d/.test(document.querySelector('#nav-detail').textContent), null, { timeout: 10000 });
+  check('navigate: distance + bearing shown', /(m|km|ft|mi) · \d+° [NSEW]/.test(await text(p, '#nav-detail')), await text(p, '#nav-detail'));
+  await p.screenshot({ path: path.join(OUT, '06-navigate.png') });
+  await p.click('#nav-stop');
+  check('stop navigation', await p.isHidden('#navbar'));
+
+  // Route planner
+  await p.evaluate(() => window.couloir.map.jumpTo({ center: [-106.962, 39.078], zoom: 14 }));
+  await p.click('#fab-plan');
+  for (const [x, y] of [[120, 560], [190, 430], [260, 330], [300, 240]]) { await p.mouse.click(x, y); await p.waitForTimeout(150); }
+  await p.waitForFunction(() => !window.couloir.planner.busy && window.couloir.planner.result, null, { timeout: 15000 });
+  const plan = await text(p, '#planpanel');
+  check('plan route: distance, gain, steepest', /\d/.test(await text(p, '#pl-dist')) && /°/.test(await text(p, '#pl-slope')), plan);
+  await p.screenshot({ path: path.join(OUT, '07-plan.png') });
+  await p.click('#pl-undo');
+  await p.waitForFunction(() => window.couloir.planner.pts.length === 3);
+  check('plan undo', true);
+  await p.waitForFunction(() => !window.couloir.planner.busy);
+  await p.click('#pl-save');
+  await answerModal(p, 'Planned line');
+  db = await tracksInDb(p);
+  const planned = db.find((t) => t.source === 'planned');
+  check('planned route saved as track', planned && planned.stats.distance > 100 && planned.segments[0].every((pt) => pt[2] != null), `${Math.round(planned?.stats.distance)} m`);
+  await p.click('#sheet-close');
+
+  // Record
+  await p.click('#btn-record');
+  await p.click('#rec-toggle');
+  for (let i = 1; i <= 10; i++) {
+    await ctx.setGeolocation({ latitude: 39.07 + i * 0.0006, longitude: -106.97 + i * 0.0005, accuracy: 5 });
+    await p.waitForTimeout(350);
+  }
+  await p.waitForTimeout(1200);
+  await p.screenshot({ path: path.join(OUT, '08-record.png') });
+  await p.click('#rec-stop');
+  await answerModal(p, 'Test skin');
+  db = await tracksInDb(p);
+  const recd = db.find((t) => t.source === 'recorded');
+  check('recording saved with elevation', recd && recd.segments[0].length >= 8 && recd.stats.gain > 0, `${recd?.segments[0].length} pts, +${Math.round(recd?.stats.gain)} m`);
+  await p.click('#sheet-close');
+
+  // Offline area (terrain + base map attempt)
+  await p.evaluate((a) => window.couloir.map.jumpTo({ ...a, zoom: 13.3 }), AREA);
+  await p.click('[data-sheet=offline]');
+  await p.click('#off-zoom [data-z="14"]');
+  await p.screenshot({ path: path.join(OUT, '09-offline-sheet.png') });
+  await p.click('#off-go');
+  await p.waitForFunction(() => document.querySelector('#toast.show')?.textContent.match(/ready offline|Couldn|incomplete/), null, { timeout: 180000 });
+  const dlMsg = await text(p, '#toast');
+  check('offline download finishes and reports honestly', /ready offline|Couldn’t reach/.test(dlMsg), dlMsg);
+  const terrainTiles = await p.evaluate(async () => (await (await caches.open('tiles-offline')).keys()).filter((r) => r.url.includes('terrarium')).length);
+  check('terrain tiles stored offline', terrainTiles > 50, `${terrainTiles} tiles`);
+  const tracksBefore = (await tracksInDb(p)).length;
+  await ctx.close();
+  server.kill();
+
+  // ---------------- offline session: no server, no internet ----------------
+  ctx = await chromium.launchPersistentContext(PROFILE, {
+    viewport: { width: 400, height: 820 }, deviceScaleFactor: 2,
+    proxy: { server: 'http://127.0.0.1:9' }, // nothing listens here: every request fails
+  });
+  p = ctx.pages()[0];
+  p.on('pageerror', (e) => errors.push('offline pageerror: ' + e.message));
+  await p.goto(URL);
+  const booted = await p.waitForFunction(() => window.couloir, null, { timeout: 20000 }).then(() => true).catch(() => false);
+  check('OFFLINE: app starts with no server/internet', booted);
+  if (booted) {
+    await p.evaluate((a) => window.couloir.map.jumpTo({ center: [-106.958, 39.078], zoom: 13.6 }), AREA);
+    await p.waitForFunction(() => /\d m|\d ft/.test(document.querySelector('#r-ele').textContent), null, { timeout: 20000 }).catch(() => {});
+    check('OFFLINE: elevation/slope readout', /°/.test(await text(p, '#readout')), await text(p, '#readout'));
+    check('OFFLINE: tracks still there', (await tracksInDb(p)).length === tracksBefore, `${tracksBefore} tracks`);
+    await p.click('#fab-plan');
+    for (const [x, y] of [[150, 500], [250, 300]]) { await p.mouse.click(x, y); await p.waitForTimeout(150); }
+    await p.waitForFunction(() => !window.couloir.planner.busy && window.couloir.planner.result?.maxSlope != null, null, { timeout: 15000 }).catch(() => {});
+    check('OFFLINE: route planning uses terrain', /°/.test(await text(p, '#pl-slope')), await text(p, '#planpanel'));
+    await p.click('#pl-close');
+    await p.click('.modal-wrap.show [data-ok]').catch(() => {});
+    await p.waitForTimeout(3000);
+    await p.screenshot({ path: path.join(OUT, '10-offline.png') });
+    await p.click('[data-sheet=tracks]');
+    await p.click('.track-row:has-text("Spring tour") .grow');
+    const steep = await p.waitForFunction(() => /\d+°/.test(document.querySelector('#t-steep')?.textContent || ''), null, { timeout: 15000 }).then(() => true).catch(() => false);
+    check('OFFLINE: FIT track profile with slope', steep);
+  }
+  await ctx.close();
+
+  check('no JavaScript errors', errors.length === 0, errors.slice(0, 3).join(' | '));
+  fs.writeFileSync(path.join(OUT, 'results.txt'), results.join('\n') + '\n');
+  console.log(`\n${results.length - failures}/${results.length} checks passed. Screenshots in tests/out/`);
+  process.exit(failures ? 1 : 0);
+})().catch((e) => {
+  console.error(e);
+  process.exit(2);
+});

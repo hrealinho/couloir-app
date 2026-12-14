@@ -25,7 +25,7 @@ export interface TrackStats {
 export interface Track {
   id: string;
   name: string;
-  source: 'gpx' | 'fit' | 'recorded';
+  source: 'gpx' | 'fit' | 'recorded' | 'planned' | 'pins';
   segments: Pt[][];
   waypoints: Waypoint[];
   color: string;
