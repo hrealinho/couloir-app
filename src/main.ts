@@ -2,7 +2,7 @@ import maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import './style.css';
 import { MapView, DEFAULT_LAYERS, registerMapFile, inspectPmtiles, emptyFC, type LayerState, type MapFile } from './map';
-import { BASEMAPS, PISTES, DEFAULT_DEM_URL, DEM_MAXZOOM, SLOPE_CLASSES, ASPECT_COLORS, ASPECT_NAMES } from './sources';
+import { BASEMAPS, PISTES, covers, DEFAULT_DEM_URL, DEM_MAXZOOM, SLOPE_CLASSES, ASPECT_COLORS, ASPECT_NAMES } from './sources';
 import { configureTerrain, sampleTerrain, sampleMany, terrainSupported } from './terrain';
 import { getAll, put, del, kv, uid } from './db';
 import { importFile, toGpx, trackBounds, computeStats, pickColor, type Track, type Waypoint } from './tracks';
@@ -59,6 +59,24 @@ function applyLayers() {
   mv.apply();
   saveLayers();
   $('#fab-slope').classList.toggle('on', layers.slope);
+  checkCoverage();
+}
+
+// Warn (once per base map and area) when the base map has no tiles here,
+// e.g. USGS maps outside the USA, instead of silently showing a blank map.
+let coverageWarned = '';
+function checkCoverage() {
+  const def = BASEMAPS.find((b) => b.id === layers.basemap);
+  if (!def || !mv.map) return;
+  const c = mv.map.getCenter();
+  if (covers(def, c.lng, c.lat)) { if (coverageWarned === def.id) coverageWarned = ''; return; }
+  if (coverageWarned === def.id) return;
+  coverageWarned = def.id;
+  toast(`${def.name.replace(/ \(.*\)$/, '')} only covers the USA, so the map is blank here.`, {
+    action: 'Use OpenTopoMap',
+    ms: 10000,
+    onAction: () => { layers.basemap = 'opentopo'; applyLayers(); if (openSheet === 'layers') render(); },
+  });
 }
 
 mv.ready.then(() => {
@@ -205,7 +223,10 @@ const THUMBS: Record<string, string> = {
 
 function layersHtml() {
   const bases = [
-    ...BASEMAPS.map((b) => ({ id: b.id, name: b.name.replace(/ \(.*\)$/, ''), sub: (b.name.match(/\((.*)\)/) || [])[1] || '', thumb: THUMBS[b.id] })),
+    ...BASEMAPS.map((b) => {
+      const here = covers(b, map.getCenter().lng, map.getCenter().lat);
+      return { id: b.id, name: b.name.replace(/ \(.*\)$/, ''), sub: here ? (b.name.match(/\((.*)\)/) || [])[1] || '' : 'No coverage here', thumb: THUMBS[b.id], out: !here };
+    }),
     ...(customBasemap ? [{ id: 'custom', name: 'Custom', sub: 'Your tile URL', thumb: THUMBS.custom }] : []),
     ...files.map((f) => ({ id: 'file:' + f.id, name: f.name, sub: 'On device', thumb: THUMBS.file })),
   ];
@@ -218,7 +239,7 @@ function layersHtml() {
   return `
   <div class="group"><h3>Base map</h3>
     <div class="cards">
-      ${bases.map((b) => `<label class="card ${layers.basemap === b.id ? 'sel' : ''}"><input type="radio" name="basemap" value="${esc(b.id)}" ${layers.basemap === b.id ? 'checked' : ''}>
+      ${bases.map((b) => `<label class="card ${layers.basemap === b.id ? 'sel' : ''} ${(b as any).out ? 'out' : ''}"><input type="radio" name="basemap" value="${esc(b.id)}" ${layers.basemap === b.id ? 'checked' : ''}>
         <span class="thumb" style="background:${b.thumb}"></span><span class="card-name">${esc(b.name)}</span><span class="card-sub">${esc(b.sub)}</span></label>`).join('')}
       <button class="card add" id="add-map-file"><span class="thumb">${ICONS.plus}</span><span class="card-name">Map file</span><span class="card-sub">.pmtiles</span></button>
     </div>
@@ -308,7 +329,7 @@ function viewBBox(): BBox {
 
 function currentPlan(): { plan: LayerPlan[]; est: number; urls: string[] } {
   const plan: LayerPlan[] = [];
-  const base = mv.basemapDef();
+  const base = baseHere();
   if (offLayers.base && base) plan.push({ name: base.name.replace(/ \(.*\)$/, ''), template: base.url, minzoom: 0, maxzoom: Math.min(offMaxZoom, base.maxzoom), buffer: 0 });
   if (offLayers.dem) plan.push({ name: 'Terrain', template: demUrl, minzoom: 0, maxzoom: Math.min(offMaxZoom, DEM_MAXZOOM), buffer: 1 });
   if (offLayers.pistes) plan.push({ name: 'Ski routes', template: PISTES.url, minzoom: 0, maxzoom: Math.min(offMaxZoom, PISTES.maxzoom), buffer: 0 });
@@ -317,6 +338,13 @@ function currentPlan(): { plan: LayerPlan[]; est: number; urls: string[] } {
   let est = 0;
   for (const u of urls) est += u.startsWith(demPrefix) ? 75e3 : u.includes('opensnowmap') ? 4e3 : 22e3;
   return { plan, est, urls };
+}
+
+// The current base map, or null if it's a device file or has no tiles here.
+function baseHere() {
+  const b = mv.basemapDef();
+  const c = map.getCenter();
+  return b && covers(b, c.lng, c.lat) ? b : null;
 }
 
 function regionsFC(): GeoJSON.FeatureCollection {
@@ -336,7 +364,8 @@ function areaKm2(b: BBox) {
 
 const MAX_TILES = 40000;
 function offlineHtml() {
-  const base = mv.basemapDef();
+  const base = baseHere();
+  const def = mv.basemapDef();
   const { urls, est } = currentPlan();
   const tooMany = urls.length > MAX_TILES;
   const baseNote = BASEMAPS.find((b) => b.id === layers.basemap)?.note;
@@ -358,7 +387,7 @@ function offlineHtml() {
     <div class="field"><span>Detail</span>
       <div class="seg" id="off-zoom">${[12, 13, 14, 15, 16].map((z) => `<button data-z="${z}" class="${z === offMaxZoom ? 'on' : ''}">${{ 12: 'Low', 13: 'Med', 14: 'High', 15: 'Max', 16: 'Ultra' }[z]}</button>`).join('')}</div>
     </div>
-    <label class="row toggle"><div class="grow"><div class="title">Base map</div><div class="sub">${base ? esc(base.name) : 'Already a file on the device'}</div></div>
+    <label class="row toggle"><div class="grow"><div class="title">Base map</div><div class="sub">${base ? esc(base.name) : def ? `${esc(def.name.replace(/ \(.*\)$/, ''))} has no coverage here` : 'Already a file on the device'}</div></div>
       <input type="checkbox" class="switch" id="off-base" ${offLayers.base && base ? 'checked' : ''} ${base ? '' : 'disabled'}></label>
     <label class="row toggle"><div class="grow"><div class="title">Terrain</div><div class="sub">For slope, aspect, contours, hillshade, 3D, elevation</div></div>
       <input type="checkbox" class="switch" id="off-dem" ${offLayers.dem ? 'checked' : ''}></label>
@@ -1077,7 +1106,7 @@ function safeName(s: string) {
 }
 
 // Re-estimate the download size as the map moves while the Offline sheet is open.
-map.on('moveend', debounce(() => openSheet === 'offline' && !dl && render(), 300));
+map.on('moveend', debounce(() => { checkCoverage(); if (openSheet === 'offline' && !dl) render(); }, 300));
 
 // ---------- service worker (offline app + tile cache) ----------
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
