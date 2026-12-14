@@ -12,9 +12,14 @@ self.addEventListener('install', (e) => {
 });
 
 self.addEventListener('activate', (e) => {
+  // Keep the previous version too: a page that is still open on it can keep
+  // loading its lazy chunks (e.g. the FIT decoder) after the update.
   e.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k.startsWith('shell-') && k !== SHELL).map((k) => caches.delete(k))))
+      .then((keys) => {
+        const shells = keys.filter((k) => k.startsWith('shell-') && k !== SHELL).sort().reverse();
+        return Promise.all(shells.slice(1).map((k) => caches.delete(k)));
+      })
       .then(() => self.clients.claim()),
   );
 });
@@ -35,12 +40,16 @@ self.addEventListener('fetch', (e) => {
 
 async function shell(req) {
   const cache = await caches.open(SHELL);
-  const hit = await cache.match(req, { ignoreSearch: true, ignoreVary: true });
-  if (hit) return hit;
   if (req.mode === 'navigate') {
+    // Always open the current version's page.
     const index = (await cache.match('./index.html', { ignoreVary: true })) || (await cache.match('./', { ignoreVary: true }));
     if (index) return index;
   }
+  // ignoreVary: the server may send "Vary: Origin" and module scripts are
+  // requested with an Origin header, which would otherwise never match.
+  const hit = (await cache.match(req, { ignoreSearch: true, ignoreVary: true })) ||
+    (await caches.match(req, { ignoreSearch: true, ignoreVary: true }));
+  if (hit) return hit;
   return fetch(req);
 }
 
@@ -59,8 +68,9 @@ async function tile(req) {
     }
     return res;
   } catch (err) {
-    // No signal and not downloaded: an empty 404 lets the map carry on.
-    return new Response(null, { status: 404, statusText: 'offline' });
+    // No signal and not downloaded. 504 (not 404) so the downloader can tell
+    // "couldn't reach the server" from "this tile doesn't exist".
+    return new Response(null, { status: 504, statusText: 'offline' });
   }
 }
 

@@ -118,6 +118,8 @@ export class MapView {
         recording: { type: 'geojson', data: emptyFC() },
         regions: { type: 'geojson', data: emptyFC() },
         cursor: { type: 'geojson', data: emptyFC() },
+        plan: { type: 'geojson', data: emptyFC() },
+        nav: { type: 'geojson', data: emptyFC() },
       },
       layers: [
         { id: 'background', type: 'background', paint: { 'background-color': '#f2efe9' } },
@@ -158,8 +160,25 @@ export class MapView {
           paint: { 'line-color': '#ff2d55', 'line-width': 4 },
         },
         {
+          id: 'nav', type: 'line', source: 'nav', layout: { 'line-cap': 'round' },
+          paint: { 'line-color': '#111', 'line-width': 2.5, 'line-dasharray': [1, 2.5], 'line-opacity': 0.75 },
+        },
+        {
+          id: 'plan-casing', type: 'line', source: 'plan', filter: ['==', ['geometry-type'], 'LineString'],
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: { 'line-color': '#fff', 'line-width': 7 },
+        },
+        {
+          id: 'plan', type: 'line', source: 'plan', filter: ['==', ['geometry-type'], 'LineString'],
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: { 'line-color': '#7b2ff7', 'line-width': 3.5, 'line-dasharray': [2, 1] },
+        },
+        {
           id: 'waypoints', type: 'circle', source: 'waypoints',
-          paint: { 'circle-radius': 6, 'circle-color': ['get', 'color'], 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 },
+          paint: {
+            'circle-radius': ['case', ['get', 'pin'], 8, 6],
+            'circle-color': ['get', 'color'], 'circle-stroke-color': '#fff', 'circle-stroke-width': 2.5,
+          },
         },
         {
           id: 'waypoint-labels', type: 'symbol', source: 'waypoints', minzoom: 11,
@@ -278,7 +297,7 @@ export class MapView {
       t.waypoints.forEach((w, i) =>
         pts.push({
           type: 'Feature',
-          properties: { id: t.id, i, color: t.color, name: w.name, desc: w.desc ?? '', ele: w.ele },
+          properties: { id: t.id, i, color: t.color, name: w.name, desc: w.desc ?? '', ele: w.ele, pin: t.source === 'pins' },
           geometry: { type: 'Point', coordinates: [w.lon, w.lat] },
         }),
       );
@@ -287,7 +306,7 @@ export class MapView {
     (this.map.getSource('waypoints') as GeoJSONSource)?.setData({ type: 'FeatureCollection', features: pts });
   }
 
-  setGeo(source: 'recording' | 'regions' | 'cursor', data: GeoJSON.FeatureCollection) {
+  setGeo(source: 'recording' | 'regions' | 'cursor' | 'plan' | 'nav', data: GeoJSON.FeatureCollection) {
     (this.map.getSource(source) as GeoJSONSource)?.setData(data);
   }
 }

@@ -7,23 +7,31 @@ installed, it works with no internet or cell signal.
 ## Features
 
 - **Slope angle shading** (27–30°, 30–35°, 35–40°, 40–45°, 45–50°, 50°+),
-  computed on the device from elevation tiles, so it works offline anywhere you
-  have downloaded terrain.
-- **Slope aspect** layer (N/NE/E/…), slopes over 20°.
+  computed on the device from elevation tiles, so it works offline anywhere
+  you have downloaded terrain. A floating button turns it on or off in one tap.
+- **Slope aspect** layer (N/NE/E/…) for slopes over 20°.
 - **Winter map**: snow-toned topo with blue hillshade, plus ski touring routes,
   nordic trails and pistes from OpenSnowMap.
-- **Terrain**: hillshade, contour lines with labels, 3D terrain, and a live
+- **Terrain**: hillshade, labelled contour lines, 3D terrain, and a live
   readout of elevation, slope angle and aspect at the crosshair.
+- **Route planner**: tap to add points and drag them to adjust. It shows
+  distance, gain/loss, the **steepest terrain the line crosses**, and how much
+  of it is 30° or steeper. Save the route as a track (GPX export).
+- **Waypoints**: drop one at the crosshair, then **navigate** to any waypoint
+  with live distance, bearing and climb, plus a guide line on the map.
 - **Offline areas**: frame an area, choose the detail level and layers, then
-  download. Downloads can be resumed and deleted.
+  download, with an area and size estimate. Downloads can be resumed. If a map
+  server can't be reached, you're told which one.
 - **Map files**: load raster `.pmtiles` files straight from the device, for
   large areas.
 - **Tracks**: import GPX (tracks, routes, waypoints) and FIT (activities and
-  courses). The original files are kept on the device. Each track has stats
-  and an elevation profile, and can be exported as GPX.
-- **GPS recording** with pause/resume. Points are saved as they arrive, so a
-  crash doesn't lose the track. The screen is kept awake while recording.
-  Missing elevations are filled in from terrain data.
+  courses). The original files are kept byte-for-byte. Each track has stats
+  and an elevation profile coloured by the slope of the terrain underneath,
+  plus the steepest terrain on the track. Export or share as GPX, or share the
+  original file.
+- **GPS recording** with pause/resume, saved as it goes (crash-safe), with the
+  screen kept awake. Missing elevations are filled from terrain data.
+- Light and dark themes, phone and desktop layouts.
 
 ## Develop
 
@@ -32,7 +40,13 @@ npm install
 npm run dev       # http://localhost:5173 (service worker off in dev)
 npm run build     # -> dist/
 npm run preview   # serves dist/ with the service worker on
+npm run test:e2e  # browser test incl. a fully offline restart (needs playwright)
 ```
+
+`tests/e2e.cjs` runs 30 checks in Chromium. It covers import, export, waypoints,
+navigation, route planning, recording and offline download. It then restarts the
+browser with the web server stopped and no internet, and checks that the app,
+terrain and tracks all still work. Screenshots go to `tests/out/`.
 
 ## Put it on your phone
 
@@ -78,4 +92,10 @@ only needs the terrain tiles once.
   background recording, wrap the app with Capacitor and add a background
   geolocation plugin; the code is ready for that.
 - Vector PMTiles basemaps aren't supported yet (raster only).
-- No route planning or waypoint creation yet.
+- Slope accuracy depends on the elevation data. In some areas (for example
+  parts of the Colorado Rockies) the free 10 m US data is "terraced". At high
+  zoom that shows as slope stripes along the contours. You can point Settings at
+  a better Terrarium-encoded elevation source if you have one.
+- The route planner draws straight lines between your points. There's no
+  trail-following routing, because that needs a road and trail network
+  offline.

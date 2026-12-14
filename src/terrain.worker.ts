@@ -54,34 +54,66 @@ function loadDem(z: number, x: number, y: number): Promise<Float32Array | null> 
   return p;
 }
 
-// Build a (SIZE+2)^2 grid: the tile plus a one-pixel border from neighbours,
-// so slopes at tile edges are correct. Missing neighbours are edge-clamped.
+// Build a (SIZE+2)^2 elevation grid: the tile plus a one-pixel border from its
+// neighbours, so slopes at tile edges are correct (missing neighbours are
+// edge-clamped).
+//
+// At high zoom the elevation tiles are upsampled from ~10 m source data, which
+// leaves small terraces that show up as stripes along the contours. A light
+// box blur, about as wide as the source data's own spacing, removes them
+// without flattening real terrain features.
 async function paddedGrid(z: number, x: number, y: number): Promise<Float32Array | null> {
   const tiles = await Promise.all(
     [-1, 0, 1].flatMap((dy) => [-1, 0, 1].map((dx) => loadDem(z, x + dx, y + dy))),
   );
   const center = tiles[4];
   if (!center) return null;
-  const W = SIZE + 2;
-  const g = new Float32Array(W * W);
-  for (let gy = 0; gy < W; gy++) {
-    for (let gx = 0; gx < W; gx++) {
-      let px = gx - 1;
-      let py = gy - 1;
+  const lat = tileLat(z, (y + 0.5) * SIZE);
+  const pxM = (40075016.686 * Math.cos((lat * Math.PI) / 180)) / (SIZE * (1 << z));
+  const r = Math.max(0, Math.min(2, Math.round(10 / (2 * pxM))));
+  const P = 1 + r;
+  const RW = SIZE + 2 * P;
+  const raw = new Float32Array(RW * RW);
+  for (let gy = 0; gy < RW; gy++) {
+    for (let gx = 0; gx < RW; gx++) {
+      let px = gx - P;
+      let py = gy - P;
       let tx = 1;
       let ty = 1;
       if (px < 0) { tx = 0; px += SIZE; } else if (px >= SIZE) { tx = 2; px -= SIZE; }
       if (py < 0) { ty = 0; py += SIZE; } else if (py >= SIZE) { ty = 2; py -= SIZE; }
       const t = tiles[ty * 3 + tx];
       if (t) {
-        g[gy * W + gx] = t[py * SIZE + px];
+        raw[gy * RW + gx] = t[py * SIZE + px];
       } else {
-        const cx = Math.min(SIZE - 1, Math.max(0, gx - 1));
-        const cy = Math.min(SIZE - 1, Math.max(0, gy - 1));
-        g[gy * W + gx] = center[cy * SIZE + cx];
+        const cx = Math.min(SIZE - 1, Math.max(0, gx - P));
+        const cy = Math.min(SIZE - 1, Math.max(0, gy - P));
+        raw[gy * RW + gx] = center[cy * SIZE + cx];
       }
     }
   }
+  const W = SIZE + 2;
+  if (r === 0) {
+    const g = new Float32Array(W * W);
+    for (let gy = 0; gy < W; gy++) g.set(raw.subarray(gy * RW, gy * RW + W), gy * W);
+    return g;
+  }
+  // separable box blur, radius r
+  const tmp = new Float32Array(RW * W);
+  const n = 2 * r + 1;
+  for (let gy = 0; gy < RW; gy++)
+    for (let gx = 0; gx < W; gx++) {
+      let sum = 0;
+      for (let k = 0; k < n; k++) sum += raw[gy * RW + gx + k];
+      tmp[gy * W + gx] = sum / n;
+    }
+  const g = new Float32Array(W * W);
+  for (let gy = 0; gy < W; gy++)
+    for (let gx = 0; gx < W; gx++) {
+      let sum = 0;
+      for (let k = 0; k < n; k++) sum += tmp[(gy + k) * W + gx];
+      g[gy * W + gx] = sum / n;
+    }
   return g;
 }
 
@@ -167,6 +199,17 @@ self.onmessage = async (e: MessageEvent) => {
       self.postMessage({ id, result: buf }, [buf]);
     } else if (type === 'sample') {
       self.postMessage({ id, result: await sample(args.lon, args.lat, args.zoom) });
+    } else if (type === 'sampleMany') {
+      // [[lon, lat], ...] -> Float32Array [ele0, slope0, ele1, slope1, ...] (NaN = no data)
+      const pts: [number, number][] = args.points;
+      const out = new Float32Array(pts.length * 2).fill(NaN);
+      for (let i = 0; i < pts.length; i++) {
+        const r = await sample(pts[i][0], pts[i][1], args.zoom);
+        if (r) { out[i * 2] = r.elevation; out[i * 2 + 1] = r.slope; }
+      }
+      self.postMessage({ id, result: out }, [out.buffer]);
+    } else if (type === 'caps') {
+      self.postMessage({ id, result: typeof OffscreenCanvas !== 'undefined' && typeof createImageBitmap !== 'undefined' });
     }
   } catch (err) {
     self.postMessage({ id, error: String(err) });
