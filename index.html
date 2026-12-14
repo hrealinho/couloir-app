@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <meta name="theme-color" content="#14324f" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Couloir" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" href="./icons/icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="./icons/icon-180.png" />
+    <title>Couloir</title>
+  </head>
+  <body>
+    <div id="map"></div>
+    <div id="crosshair" aria-hidden="true"></div>
+
+    <div id="readout" title="Terrain at the centre crosshair">
+      <div class="r-main"><span id="r-ele">–</span><span id="r-slope"></span></div>
+      <div class="r-sub" id="r-coord"></div>
+    </div>
+    <div id="netstate" hidden>Offline</div>
+
+    <div id="recpanel" hidden>
+      <div class="rec-stats">
+        <div><b id="rec-time">0:00</b><small>time</small></div>
+        <div><b id="rec-dist">0</b><small>distance</small></div>
+        <div><b id="rec-gain">0</b><small>gain</small></div>
+        <div><b id="rec-ele">–</b><small>GPS elev</small></div>
+      </div>
+      <div class="rec-buttons">
+        <button id="rec-toggle" class="primary">Start</button>
+        <button id="rec-stop">Save</button>
+        <button id="rec-discard" class="danger">Discard</button>
+        <button id="rec-hide" aria-label="Hide">✕</button>
+      </div>
+      <div class="rec-msg" id="rec-msg"></div>
+    </div>
+
+    <section id="sheet" hidden>
+      <div class="sheet-head">
+        <h2 id="sheet-title"></h2>
+        <button id="sheet-close" aria-label="Close">✕</button>
+      </div>
+      <div id="sheet-body"></div>
+    </section>
+
+    <nav id="toolbar">
+      <button data-sheet="layers"><span>◧</span>Layers</button>
+      <button data-sheet="offline"><span>⤓</span>Offline</button>
+      <button data-sheet="tracks"><span>〰</span>Tracks</button>
+      <button id="btn-record"><span class="rec-dot">●</span>Record</button>
+      <button data-sheet="settings"><span>⚙</span>Settings</button>
+    </nav>
+
+    <input type="file" id="file-tracks" accept=".gpx,.fit,application/gpx+xml,application/octet-stream" multiple hidden />
+    <input type="file" id="file-map" accept=".pmtiles" hidden />
+    <div id="toast" hidden></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
