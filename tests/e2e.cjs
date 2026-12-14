@@ -339,6 +339,8 @@ async function answerModal(p, value) {
       const x = Math.floor(((lon + 180) / 360) * n), r = (lat * Math.PI) / 180;
       const y = Math.floor(((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2) * n);
       const url = `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`;
+      // it may have been cached while browsing online; remove it so the tile must be rebuilt
+      await (await caches.open('tiles-browse')).delete(url, { ignoreVary: true });
       const stored = !!(await caches.match(url, { ignoreVary: true }));
       const res = await fetch(url);
       const s15 = await window.couloir.sampleTerrain(lon, lat, 15);
@@ -346,7 +348,7 @@ async function answerModal(p, value) {
       return { status: res.status, stored, e15: s15?.elevation, e12: s12?.elevation, slope15: s15?.slope };
     });
     check('OFFLINE: zoom-15 terrain rebuilt from stored tiles', !up.stored && up.status === 200 && Math.abs(up.e15 - up.e12) < 30 && up.slope15 > 0,
-      `z15 tile not stored, served ${up.status}; ${Math.round(up.e15)} m vs ${Math.round(up.e12)} m at z12, slope ${Math.round(up.slope15)}°`);
+      `z15 tile ${up.stored ? 'STILL STORED' : 'not stored'}, served ${up.status}; ${Math.round(up.e15)} m vs ${Math.round(up.e12)} m at z12, slope ${Math.round(up.slope15)}°`);
     await p.evaluate(() => window.couloir.map.jumpTo({ center: [-0.432, 42.812], zoom: 15 }));
     await p.waitForFunction(() => document.querySelector('#r-coord').textContent.includes('42.81200') && /\d m|\d ft/.test(document.querySelector('#r-ele').textContent), null, { timeout: 15000 }).catch(() => {});
     check('OFFLINE: Pyrenees readout at zoom 15', /°/.test(await text(p, '#readout')), await text(p, '#readout'));
