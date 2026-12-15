@@ -37,6 +37,7 @@ export interface Track {
   file?: Blob; // the original file, kept as-is
   folder?: string; // e.g. "Serra de Gredos"
   activity?: ActivityId;
+  activityChecked?: boolean; // older imports: activity detection has been tried once
 }
 
 const COLORS = ['#e6194b', '#3c78ff', '#00a86b', '#ff7f00', '#a035d6', '#00b5c8', '#d6338a', '#6b8e23'];

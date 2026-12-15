@@ -15,7 +15,7 @@ import { planUrls, countTiles, downloadRegion, deleteRegion, storageInfo, clearB
 import { fmtDist, fmtEle, fmtDuration, fmtBytes, fmtCoord, esc } from './format';
 import { ICONS } from './icons';
 import { $, toast, ask, confirmDialog, shareOrDownload, haptic, debounce, throttle, pick } from './ui';
-import { ACTIVITIES, activity, type ActivityId } from './activities';
+import { ACTIVITIES, activity, activityFromText, type ActivityId } from './activities';
 import { isNative, onBackButton, onIncomingFiles } from './native';
 import { checkForUpdate, currentBuild } from './updater';
 
@@ -1463,6 +1463,24 @@ onBackButton(() => {
   if (!$('#recpanel').hidden) { $('#recpanel').hidden = true; return true; }
   return false;
 });
+
+// Tracks imported before activity types existed: detect them once, from the
+// original file the app kept (FIT sport, GPX <type>) or from the track name.
+(async () => {
+  let found = 0;
+  for (const t of tracks) {
+    if (t.activity || t.activityChecked || t.source === 'pins') continue;
+    let a: ActivityId | undefined;
+    try {
+      if (t.file && (t.source === 'gpx' || t.source === 'fit')) a = (await importFile(new File([t.file], t.fileName || 'track'), 0)).activity;
+    } catch { /* unreadable original: fall back to the name */ }
+    a ??= activityFromText(t.name);
+    t.activityChecked = true;
+    if (a) { t.activity = a; found++; }
+    await put('tracks', t);
+  }
+  if (found && openSheet === 'tracks') render();
+})();
 
 // Last: everything above is initialised before the map-ready work runs
 // (startup awaits can let the map finish loading part-way through this file).

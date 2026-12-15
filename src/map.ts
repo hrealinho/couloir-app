@@ -162,6 +162,7 @@ export class MapView {
             'symbol-placement': 'line',
             'symbol-spacing': ['interpolate', ['linear'], ['zoom'], 10, 160, 13, 260, 16, 450],
             'icon-image': ['concat', 'arrow-', ['get', 'color']],
+            'icon-size': 0.72, // ~16 px
             'icon-rotation-alignment': 'map',
             'icon-allow-overlap': true,
             'icon-ignore-placement': true,
