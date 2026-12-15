@@ -92,6 +92,10 @@ always at:
 
 To install: open that link on the phone, then open the downloaded file. The
 first time, Android asks you to allow installing apps from your browser.
+**Opening files:** tap a GPX or FIT file in Files, Downloads, Drive or a mail
+or chat app and choose **Couloir** in "Open with" (or use **Share → Couloir**).
+The track is imported and shown.
+
 **Updates:** from version 1.0.6, the app checks GitHub when it starts (with
 signal). If there's a newer release, it offers to update: tap **Update**, then
 **Install** on Android's confirmation screen. Android always shows that screen

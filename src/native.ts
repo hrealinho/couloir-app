@@ -52,3 +52,38 @@ export async function onBackButton(handler: () => boolean) {
     if (!handler()) App.minimizeApp();
   });
 }
+
+// GPX/FIT files opened with Couloir ("Open with…") or shared to it.
+interface IncomingFilesPlugin {
+  takePending(): Promise<{ files: { name: string; data?: string; error?: string }[] }>;
+  addListener(e: 'filesReceived', f: () => void): Promise<unknown>;
+}
+const IncomingFiles = registerPlugin<IncomingFilesPlugin>('IncomingFiles');
+
+function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
+  const bin = atob(b64);
+  const out = new Uint8Array(new ArrayBuffer(bin.length));
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+export async function onIncomingFiles(handle: (files: File[], errors: string[]) => void) {
+  if (!isNative) return;
+  const take = async () => {
+    try {
+      const { files } = await IncomingFiles.takePending();
+      if (!files.length) return;
+      const ok: File[] = [], errors: string[] = [];
+      for (const f of files) {
+        if (f.data) ok.push(new File([base64ToBytes(f.data)], f.name));
+        else errors.push(`${f.name}: ${f.error ?? 'couldn’t be read'}`);
+      }
+      handle(ok, errors);
+    } catch (e: any) {
+      handle([], [String(e?.message || e)]);
+    }
+  };
+  // retainUntilConsumed: a file that arrives before this listener exists is still delivered
+  await IncomingFiles.addListener('filesReceived', take);
+  await take(); // a file that launched the app
+}
