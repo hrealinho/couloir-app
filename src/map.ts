@@ -215,8 +215,8 @@ export class MapView {
     this.map = new maplibregl.Map({
       container,
       style,
-      center: view?.center ?? [-106.82, 39.19],
-      zoom: view?.zoom ?? 11,
+      // first run: fit the whole Alps (Nice to Vienna) on any screen size; afterwards, the last view
+      ...(view ? { center: view.center, zoom: view.zoom } : { bounds: [[5.4, 43.6], [16.4, 48.3]] as [[number, number], [number, number]], fitBoundsOptions: { padding: 10 } }),
       maxZoom: 18,
       maxPitch: 75,
       attributionControl: { compact: true },
