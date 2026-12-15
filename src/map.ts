@@ -156,6 +156,19 @@ export class MapView {
           paint: { 'line-color': ['get', 'color'], 'line-width': 3.5 },
         },
         {
+          // A few small arrows showing which way the track goes (widely spaced on purpose).
+          id: 'track-arrows', type: 'symbol', source: 'tracks', minzoom: 10,
+          layout: {
+            'symbol-placement': 'line',
+            'symbol-spacing': ['interpolate', ['linear'], ['zoom'], 10, 160, 13, 260, 16, 450],
+            'icon-image': ['concat', 'arrow-', ['get', 'color']],
+            'icon-rotation-alignment': 'map',
+            'icon-allow-overlap': true,
+            'icon-ignore-placement': true,
+            'icon-padding': 0,
+          },
+        },
+        {
           id: 'recording', type: 'line', source: 'recording', layout: { 'line-join': 'round', 'line-cap': 'round' },
           paint: { 'line-color': '#ff2d55', 'line-width': 4 },
         },
@@ -209,6 +222,11 @@ export class MapView {
       attributionControl: { compact: true },
       // A missing tile while offline is normal: don't spam errors.
       cancelPendingTileRequestsWhileZooming: true,
+    });
+    // Direction arrows are drawn on demand, one per track colour.
+    this.map.on('styleimagemissing', (e) => {
+      if (!e.id.startsWith('arrow-') || this.map.hasImage(e.id)) return;
+      this.map.addImage(e.id, arrowImage(e.id.slice(6)), { pixelRatio: 2 });
     });
     this.map.on('error', (e) => {
       if ((e as any).sourceId || /tile|Failed to fetch|NetworkError|AJAXError/i.test(String(e.error?.message))) return;
@@ -320,6 +338,28 @@ export class MapView {
 
 function rasterSource(d: RasterSourceDef): maplibregl.RasterSourceSpecification {
   return { type: 'raster', tiles: [d.url], tileSize: d.tileSize, minzoom: d.minzoom, maxzoom: d.maxzoom, attribution: d.attribution };
+}
+
+// A small chevron pointing right (the direction of travel along the line),
+// in the track colour with a white outline so it reads on any background.
+function arrowImage(color: string): ImageData {
+  const S = 44; // drawn at 2x: 22 px on screen
+  const c = document.createElement('canvas');
+  c.width = c.height = S;
+  const ctx = c.getContext('2d')!;
+  ctx.beginPath();
+  ctx.moveTo(9, 7);
+  ctx.lineTo(36, 22);
+  ctx.lineTo(9, 37);
+  ctx.lineTo(16, 22);
+  ctx.closePath();
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = '#fff';
+  ctx.stroke();
+  ctx.fillStyle = /^#[0-9a-f]{3,8}$/i.test(color) ? color : '#e6194b';
+  ctx.fill();
+  return ctx.getImageData(0, 0, S, S);
 }
 
 export function emptyFC(): GeoJSON.FeatureCollection {
