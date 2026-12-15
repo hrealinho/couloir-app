@@ -15,7 +15,7 @@ import { planUrls, countTiles, downloadRegion, deleteRegion, storageInfo, clearB
 import { fmtDist, fmtEle, fmtDuration, fmtBytes, fmtCoord, esc } from './format';
 import { ICONS } from './icons';
 import { $, toast, ask, confirmDialog, shareOrDownload, haptic, debounce, throttle } from './ui';
-import { isNative, onBackButton } from './native';
+import { isNative, onBackButton, onIncomingFiles } from './native';
 import { checkForUpdate, currentBuild } from './updater';
 
 // ---------- state ----------
@@ -1192,6 +1192,12 @@ mv.ready.then(() => {
   updateRecordingLine();
   updateReadout();
   applyLayers();
+});
+
+// Android app: GPX/FIT files opened with Couloir or shared to it get imported.
+onIncomingFiles((files, errors) => {
+  errors.forEach((m) => toast(m, { ms: 6000 }));
+  if (files.length) importFiles(files);
 });
 
 // Android app: offer new versions (checks GitHub once the app has settled).
