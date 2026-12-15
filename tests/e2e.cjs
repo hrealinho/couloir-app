@@ -161,6 +161,8 @@ async function answerModal(p, value) {
   const noEle = db.find((t) => /no elevation/.test(t.name));
   check('missing elevations filled from terrain', noEle && noEle.segments[0].every((pt) => pt[2] != null) && noEle.stats.gain > 50, `gain ${Math.round(noEle?.stats.gain)} m`);
   check('original files stored', db.filter((t) => t.file).length === 3);
+  const arrows = await p.waitForFunction(() => window.couloir.map.listImages().some((i) => i.startsWith('arrow-')), null, { timeout: 8000 }).then(() => true).catch(() => false);
+  check('direction arrows drawn on tracks', arrows && (await p.evaluate(() => window.couloir.map.getLayer('track-arrows')?.type === 'symbol')));
 
   await p.click('.track-row:has-text("Alpine skiing") .grow');
   await p.waitForFunction(() => /\d+°/.test(document.querySelector('#t-steep')?.textContent || ''), null, { timeout: 15000 });
