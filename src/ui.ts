@@ -60,6 +60,22 @@ export async function confirmDialog(title: string, body = '', ok = 'Delete', dan
   });
 }
 
+// Pick one option from a list (or a grid of tiles). Resolves null on cancel.
+export interface PickOption<T> { value: T; label: string; icon?: string; sub?: string; selected?: boolean }
+export async function pick<T>(title: string, options: PickOption<T>[], grid = false): Promise<T | null> {
+  const m = await modal(
+    `<h3>${esc(title)}</h3>
+     <div class="${grid ? 'pick-grid' : 'pick-list'}">${options.map((o, i) =>
+       `<button class="pick ${o.selected ? 'on' : ''}" data-i="${i}">${o.icon ? `<span class="pick-icon">${o.icon}</span>` : ''}<span class="pick-text"><span class="pick-label">${esc(o.label)}</span>${o.sub ? `<span class="pick-sub">${esc(o.sub)}</span>` : ''}</span></button>`).join('')}</div>
+     <div class="modal-btns"><button class="btn" data-x>Cancel</button></div>`,
+  );
+  return new Promise((resolve) => {
+    m.querySelectorAll<HTMLElement>('[data-i]').forEach((b) => (b.onclick = () => { m.close(); resolve(options[+b.dataset.i!].value); }));
+    (m.querySelector('[data-x]') as HTMLElement).onclick = () => { m.close(); resolve(null); };
+    m.onclick = (e) => { if (e.target === m) { m.close(); resolve(null); } };
+  });
+}
+
 export async function shareOrDownload(blob: Blob, name: string) {
   if (isNative) {
     try {

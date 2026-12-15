@@ -1,4 +1,5 @@
 import { uid } from './db';
+import { activityFromFit, activityFromText, type ActivityId } from './activities';
 
 // [lon, lat, elevation (m) | null, time (ms epoch) | null]
 export type Pt = [number, number, number | null, number | null];
@@ -34,6 +35,8 @@ export interface Track {
   stats: TrackStats;
   fileName?: string;
   file?: Blob; // the original file, kept as-is
+  folder?: string; // e.g. "Serra de Gredos"
+  activity?: ActivityId;
 }
 
 const COLORS = ['#e6194b', '#3c78ff', '#00a86b', '#ff7f00', '#a035d6', '#00b5c8', '#d6338a', '#6b8e23'];
@@ -148,7 +151,10 @@ export function parseGpx(text: string, fileName: string): Omit<Track, 'id' | 'co
     (firstTrk && childText(firstTrk, 'name')) ||
     (meta && childText(meta, 'name')) ||
     fileName.replace(/\.[^.]+$/, '');
-  return { name, source: 'gpx', segments, waypoints, visible: true, stats: computeStats(segments), fileName };
+  const type = firstTrk ? childText(firstTrk, 'type') : undefined;
+  const desc = (firstTrk && childText(firstTrk, 'desc')) || (meta && childText(meta, 'desc'));
+  const activity = activityFromText(type) ?? activityFromText(name, desc);
+  return { name, source: 'gpx', segments, waypoints, visible: true, stats: computeStats(segments), fileName, activity };
 }
 
 const SEMI = 180 / 2 ** 31;
@@ -177,7 +183,9 @@ export async function parseFit(buf: ArrayBuffer, fileName: string): Promise<Omit
   const startDate = pts[0]?.[3] ? new Date(pts[0][3]!).toLocaleDateString() : '';
   const name = course?.name || (sport ? `${sport} ${startDate}` : fileName.replace(/\.[^.]+$/, ''));
   const segments = pts.length ? [pts] : [];
-  return { name, source: 'fit', segments, waypoints, visible: true, stats: computeStats(segments), fileName };
+  const activity = activityFromFit(session?.sport != null ? String(session.sport) : undefined, session?.subSport != null ? String(session.subSport) : undefined)
+    ?? activityFromText(name);
+  return { name, source: 'fit', segments, waypoints, visible: true, stats: computeStats(segments), fileName, activity };
 }
 
 export async function importFile(file: File, index: number): Promise<Track> {

@@ -186,6 +186,32 @@ async function answerModal(p, value) {
   await p.click('#t-rename');
   await answerModal(p, 'Spring tour');
   check('rename via dialog', (await text(p, '#sheet-title')) === 'Spring tour');
+
+  // Library: activity detected on import, changed by hand, folder created and used, filter + search
+  check('activity detected from the FIT file', /Ski touring/.test(await text(p, '#t-activity')), await text(p, '#t-activity'));
+  await p.click('#t-activity');
+  await p.click('.modal-wrap.show .pick:has-text("Mountaineering")');
+  await p.waitForFunction(() => /Mountaineering/.test(document.querySelector('#t-activity')?.textContent || ''));
+  await p.click('#t-folder');
+  await p.click('.modal-wrap.show .pick:has-text("New folder")');
+  await answerModal(p, 'Serra de Gredos');
+  await p.waitForFunction(() => /Serra de Gredos/.test(document.querySelector('#t-folder')?.textContent || ''));
+  await p.click('#sheet-back');
+  await p.waitForSelector('.folder-row');
+  check('folder appears in the track list', /Serra de Gredos.*1 track/.test(await text(p, '.folder-row')), await text(p, '.folder-row'));
+  await p.click('.fchip:has-text("Mountaineering")');
+  check('activity filter narrows the list', (await p.$$('.folder-row')).length === 1 && (await p.$$('#sheet-body > .group .track-row')).length === 0);
+  await p.click('.fchip:has-text("All")');
+  await p.click('[data-openfolder="Serra de Gredos"]');
+  check('folder view lists its tracks', (await text(p, '#sheet-title')) === 'Serra de Gredos' && /Spring tour/.test(await text(p, '#sheet-body')));
+  await p.click('#sheet-back');
+  await p.fill('#lib-q', 'ridge');
+  await p.waitForFunction(() => document.querySelectorAll('#sheet-body .track-row').length === 1);
+  check('search finds tracks by name', /Test Ridge Hike/.test(await text(p, '#sheet-body .track-row')));
+  await p.fill('#lib-q', '');
+  await p.waitForFunction(() => document.querySelectorAll('#sheet-body .folder-row').length === 1);
+  await p.click('.folder-row .grow');
+  await p.click('.track-row:has-text("Spring tour") .grow');
   await p.click('#sheet-close');
 
   // Waypoint + navigation
@@ -358,6 +384,9 @@ async function answerModal(p, value) {
     await p.screenshot({ path: path.join(OUT, '12-offline-pyrenees-z15.png') });
 
     await p.click('[data-sheet=tracks]');
+    if (await p.$('#sheet-back:not([hidden])')) await p.click('#sheet-back'); // back to the top level
+    await p.fill('#lib-q', 'Spring');
+    await p.waitForSelector('.track-row:has-text("Spring tour")');
     await p.click('.track-row:has-text("Spring tour") .grow');
     const steep = await p.waitForFunction(() => /\d+°/.test(document.querySelector('#t-steep')?.textContent || ''), null, { timeout: 15000 }).then(() => true).catch(() => false);
     check('OFFLINE: FIT track profile with slope', steep);

@@ -35,6 +35,11 @@ installed, it works with no internet or cell signal.
   and an elevation profile coloured by the slope of the terrain underneath,
   plus the steepest terrain on the track. Export or share as GPX, or share the
   original file.
+- **Track library**: folders (e.g. "Serra de Gredos") with a show/hide switch
+  for the whole folder; an activity per track (hiking, ski touring, climbing,
+  mountaineering, trail running and more), detected from FIT files and GPX
+  `<type>` or name where possible; filter by activity; search; and a Select
+  mode to move, tag, show/hide or delete many tracks at once.
 - **GPS recording** with pause/resume, saved as it goes (crash-safe), with the
   screen kept awake. Missing elevations are filled from terrain data.
 - Light and dark themes, phone and desktop layouts.

@@ -14,7 +14,8 @@ import { downloadTrails, deleteTrails } from './trails';
 import { planUrls, countTiles, downloadRegion, deleteRegion, storageInfo, clearBrowseCache, type Region, type LayerPlan, type BBox } from './offline';
 import { fmtDist, fmtEle, fmtDuration, fmtBytes, fmtCoord, esc } from './format';
 import { ICONS } from './icons';
-import { $, toast, ask, confirmDialog, shareOrDownload, haptic, debounce, throttle } from './ui';
+import { $, toast, ask, confirmDialog, shareOrDownload, haptic, debounce, throttle, pick } from './ui';
+import { ACTIVITIES, activity, type ActivityId } from './activities';
 import { isNative, onBackButton, onIncomingFiles } from './native';
 import { checkForUpdate, currentBuild } from './updater';
 
@@ -30,6 +31,7 @@ const view = await kv.get<{ center: [number, number]; zoom: number }>('view');
 let tracks: Track[] = (await getAll<Track>('tracks')).sort((a, b) => b.createdAt - a.createdAt);
 let regions: Region[] = await getAll<Region>('regions');
 let files: MapFile[] = await getAll<MapFile>('files');
+const savedFolders: string[] = (await kv.get<string[]>('folders')) ?? [];
 files.forEach(registerMapFile);
 await configureTerrain(demUrl);
 
@@ -137,6 +139,7 @@ function showSheet(name: SheetName | null) {
   );
   sheet.classList.toggle('open', !!name);
   if (name !== 'track') sheet.classList.remove('peek');
+  if (name !== 'tracks' && name !== 'track') { lib.selecting = false; lib.selected.clear(); }
   sheet.setAttribute('aria-hidden', String(!name));
   document.body.classList.toggle('sheet-open', !!name);
   $('#sheet-back').hidden = name !== 'track';
@@ -150,7 +153,12 @@ function render() {
   const title = $('#sheet-title');
   if (openSheet === 'layers') { title.textContent = 'Map layers'; body.innerHTML = layersHtml(); bindLayers(); }
   else if (openSheet === 'offline') { title.textContent = 'Offline maps'; body.innerHTML = offlineHtml(); bindOffline(); }
-  else if (openSheet === 'tracks') { title.textContent = 'Tracks & waypoints'; body.innerHTML = tracksHtml(); bindTracks(); }
+  else if (openSheet === 'tracks') {
+    title.textContent = lib.folder ?? 'Tracks & waypoints';
+    $('#sheet-back').hidden = !lib.folder;
+    body.innerHTML = tracksHtml();
+    bindTracks();
+  }
   else if (openSheet === 'track') { renderTrack(); }
   else if (openSheet === 'settings') { title.textContent = 'Settings'; body.innerHTML = settingsHtml(); bindSettings(); }
 }
@@ -163,7 +171,10 @@ document.querySelectorAll<HTMLElement>('#toolbar [data-sheet]').forEach((b) =>
   }),
 );
 $('#sheet-close').onclick = () => showSheet(null);
-$('#sheet-back').onclick = () => showSheet('tracks');
+$('#sheet-back').onclick = () => {
+  if (openSheet === 'tracks' && lib.folder) { lib.folder = null; render(); }
+  else showSheet('tracks');
+};
 
 // Sheet gestures. Swipe down to close. On a track, the first swipe down (or a
 // tap on the handle) shrinks the sheet to just the elevation profile so the
@@ -555,39 +566,269 @@ function statLine(t: Track) {
 
 const SOURCE_LABEL: Record<Track['source'], string> = { gpx: 'GPX', fit: 'FIT', recorded: 'Recorded', planned: 'Planned', pins: 'Pins' };
 
-function tracksHtml() {
-  const list = [...tracks].sort((a, b) => (a.id === PINS_ID ? -1 : b.id === PINS_ID ? 1 : b.createdAt - a.createdAt));
+// ---------- Track library: folders, activity filter, search, multi-select ----------
+const lib = {
+  folder: null as string | null, // folder being viewed (null = top level)
+  activity: null as ActivityId | 'none' | null, // filter
+  query: '',
+  selecting: false,
+  selected: new Set<string>(),
+};
+let folderNames = savedFolders; // kept so empty folders survive
+
+function allFolders(): string[] {
+  const s = new Set(folderNames);
+  tracks.forEach((t) => t.folder && s.add(t.folder));
+  return [...s].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+}
+async function saveFolders(extra?: string, removed?: string) {
+  const s = new Set(allFolders());
+  if (extra) s.add(extra);
+  if (removed) s.delete(removed);
+  folderNames = [...s];
+  await kv.set('folders', folderNames);
+}
+const userTracks = () => tracks.filter((t) => t.id !== PINS_ID);
+function matches(t: Track) {
+  if (lib.activity === 'none' ? !!t.activity : lib.activity != null && t.activity !== lib.activity) return false;
+  const q = lib.query.trim().toLowerCase();
+  if (q && !t.name.toLowerCase().includes(q) && !(t.folder ?? '').toLowerCase().includes(q)) return false;
+  return true;
+}
+const byNewest = (a: Track, b: Track) => b.createdAt - a.createdAt;
+
+function trackRow(t: Track, showFolder = false) {
+  const act = activity(t.activity);
+  const sel = lib.selected.has(t.id);
   return `
-  <div class="btns">
-    <button class="btn primary" id="tr-import">${ICONS.file} Import GPX / FIT</button>
-    ${tracks.length ? `<button class="btn" id="tr-all">${tracks.some((t) => t.visible) ? 'Hide all' : 'Show all'}</button>` : ''}
+    <div class="row track-row ${lib.selecting && sel ? 'sel' : ''}" ${lib.selecting && t.id !== PINS_ID ? `data-pickrow="${t.id}"` : ''}>
+      ${lib.selecting && t.id !== PINS_ID
+        ? `<span class="check ${sel ? 'on' : ''}">${sel ? '✓' : ''}</span>`
+        : `<span class="swatch" style="background:${t.color}"></span>`}
+      <div class="grow" ${lib.selecting ? '' : `data-open="${t.id}"`}>
+        <div class="title">${act ? `<span class="act">${act.icon}</span>` : ''}${esc(t.name)}</div>
+        <div class="sub"><span class="tag">${SOURCE_LABEL[t.source]}</span>${statLine(t)}${showFolder && t.folder ? ` · ${esc(t.folder)}` : ''}</div>
+      </div>
+      ${lib.selecting ? '' : `<input type="checkbox" class="switch" data-vis="${t.id}" ${t.visible ? 'checked' : ''} aria-label="Show on map">`}
+    </div>`;
+}
+
+function tracksHtml() {
+  const pool = userTracks();
+  const searching = lib.query.trim() !== '';
+  const inFolder = lib.folder;
+  // chips: activities present in this view
+  const chipPool = inFolder ? pool.filter((t) => t.folder === inFolder) : pool;
+  const present = ACTIVITIES.filter((a) => chipPool.some((t) => t.activity === a.id));
+  const untagged = chipPool.filter((t) => !t.activity).length;
+  const chip = (val: string, label: string, n: number) =>
+    `<button class="fchip ${String(lib.activity) === val || (val === 'all' && lib.activity == null) ? 'on' : ''}" data-act="${val}">${label}${n >= 0 ? ` <small>${n}</small>` : ''}</button>`;
+  const chips = present.length
+    ? `<div class="chips-row">${chip('all', 'All', chipPool.length)}${present.map((a) => chip(a.id, `${a.icon} ${a.label}`, chipPool.filter((t) => t.activity === a.id).length)).join('')}${untagged ? chip('none', 'No activity', untagged) : ''}</div>`
+    : '';
+
+  const scope = searching ? pool : pool.filter((t) => (t.folder ?? null) === inFolder);
+  const list = scope.filter(matches).sort(byNewest);
+  const folders = !searching && !inFolder
+    ? allFolders().map((name) => {
+        const ts = pool.filter((t) => t.folder === name);
+        return { name, ts, shown: ts.filter(matches) };
+      }).filter((f) => lib.activity == null || f.shown.length)
+    : [];
+  const pins = !inFolder && !searching ? tracks.find((t) => t.id === PINS_ID) : undefined;
+  const scopeTracks = inFolder ? pool.filter((t) => t.folder === inFolder) : pool;
+
+  const selBar = lib.selecting ? `
+    <div class="selbar">
+      <div class="selbar-top"><b>${lib.selected.size} selected</b>
+        <button class="btn small" data-bulk="all">${list.length && list.every((t) => lib.selected.has(t.id)) ? 'Select none' : 'Select all'}</button>
+        <button class="btn small primary" data-bulk="done">Done</button></div>
+      <div class="tactions">
+        <button data-bulk="move" ${lib.selected.size ? '' : 'disabled'}>${ICONS.folder}<span>Folder</span></button>
+        <button data-bulk="activity" ${lib.selected.size ? '' : 'disabled'}><i class="emoji">🏷️</i><span>Activity</span></button>
+        <button data-bulk="show" ${lib.selected.size ? '' : 'disabled'}>${ICONS.eye}<span>Show</span></button>
+        <button data-bulk="hide" ${lib.selected.size ? '' : 'disabled'}>${ICONS.eyeOff}<span>Hide</span></button>
+        <button data-bulk="delete" class="danger" ${lib.selected.size ? '' : 'disabled'}>${ICONS.trash}<span>Delete</span></button>
+      </div>
+    </div>` : '';
+
+  const empty = !pool.length && !pins
+    ? `<div class="empty big">${ICONS.tracks}<div>No tracks yet</div><p>Import GPX or FIT files from your watch, phone or other apps. Originals are kept on this device. You can also record a track, plan a route, or drop waypoints from the map.</p></div>`
+    : !list.length && !folders.length && !pins
+      ? `<div class="empty">${searching || lib.activity ? 'Nothing matches.' : inFolder ? 'This folder is empty. Import files here, or move tracks in with Select.' : ''}</div>`
+      : '';
+
+  return `
+  <div class="lib-top">
+    <input type="search" id="lib-q" placeholder="Search tracks" value="${esc(lib.query)}" autocomplete="off" enterkeyhint="search">
+    <button class="icon-btn ${lib.selecting ? 'on' : ''}" id="lib-select" aria-label="Select tracks" title="Select">${ICONS.select}</button>
   </div>
-  ${list.length ? `<div class="group">${list.map((t) => `
-    <div class="row track-row">
-      <span class="swatch" style="background:${t.color}"></span>
-      <div class="grow" data-open="${t.id}"><div class="title">${esc(t.name)}</div><div class="sub"><span class="tag">${SOURCE_LABEL[t.source]}</span>${statLine(t)}</div></div>
-      <input type="checkbox" class="switch" data-vis="${t.id}" ${t.visible ? 'checked' : ''} aria-label="Show on map">
-    </div>`).join('')}</div>` : `
-  <div class="empty big">${ICONS.tracks}<div>No tracks yet</div><p>Import GPX or FIT files from your watch, phone or other apps. Originals are kept on this device. You can also record a track, plan a route, or drop waypoints from the map.</p></div>`}`;
+  ${chips}
+  ${selBar}
+  ${lib.selecting ? '' : `<div class="btns">
+    <button class="btn primary" id="tr-import">${ICONS.file} Import${inFolder ? ' here' : ''}</button>
+    ${!inFolder ? `<button class="btn" id="tr-newfolder">${ICONS.folder} New folder</button>` : `<button class="btn" id="tr-folder-more">${ICONS.more} Folder</button>`}
+    ${scopeTracks.length ? `<button class="btn" id="tr-all">${scopeTracks.some((t) => t.visible) ? 'Hide all' : 'Show all'}</button>` : ''}
+  </div>`}
+  ${pins && !lib.selecting && (lib.activity == null) ? `<div class="group">${trackRow(pins)}</div>` : ''}
+  ${folders.length ? `<div class="group">${folders.map((f) => `
+    <div class="row folder-row">
+      <span class="folder-ic">${ICONS.folder}</span>
+      <div class="grow" data-openfolder="${esc(f.name)}"><div class="title">${esc(f.name)}</div>
+        <div class="sub">${f.shown.length}${lib.activity != null ? ` of ${f.ts.length}` : ''} track${f.ts.length === 1 ? '' : 's'}${f.ts.length ? ' · ' + fmtDist(f.ts.reduce((n, t) => n + t.stats.distance, 0), units()) : ''}</div></div>
+      ${lib.selecting ? '' : `<input type="checkbox" class="switch" data-fvis="${esc(f.name)}" ${f.ts.some((t) => t.visible) ? 'checked' : ''} aria-label="Show folder on map" ${f.ts.length ? '' : 'disabled'}>`}
+      <span class="chev">${ICONS.chevron}</span>
+    </div>`).join('')}</div>` : ''}
+  ${list.length ? `<div class="group">${!inFolder && !searching && folders.length ? '<h3>Not in a folder</h3>' : ''}${list.map((t) => trackRow(t, searching)).join('')}</div>` : ''}
+  ${empty}`;
+}
+
+// Choose a folder: returns the folder name, null for "no folder", or undefined if cancelled.
+async function chooseFolder(current?: string): Promise<string | null | undefined> {
+  const v = await pick<string>('Move to folder', [
+    ...allFolders().map((f) => ({ value: f, label: f, icon: ICONS.folder, selected: f === current, sub: `${userTracks().filter((t) => t.folder === f).length} tracks` })),
+    { value: '__new__', label: 'New folder…', icon: ICONS.plus },
+    { value: '__none__', label: 'No folder', icon: '–', selected: current == null },
+  ]);
+  if (v == null) return undefined;
+  if (v === '__none__') return null;
+  if (v === '__new__') {
+    const name = (await ask('New folder', '', 'Create'))?.trim();
+    if (!name) return undefined;
+    await saveFolders(name);
+    return name;
+  }
+  return v;
+}
+
+// Choose an activity: an id, null for "none", or undefined if cancelled.
+async function chooseActivity(current?: ActivityId): Promise<ActivityId | null | undefined> {
+  const v = await pick<string>('Activity', [
+    ...ACTIVITIES.map((a) => ({ value: a.id, label: a.label, icon: a.icon, selected: a.id === current })),
+    { value: '__none__', label: 'None', icon: '–', selected: !current },
+  ], true);
+  if (v == null) return undefined;
+  return v === '__none__' ? null : (v as ActivityId);
+}
+
+async function saveTracks(ts: Track[]) {
+  for (const t of ts) await put('tracks', t);
+  mv.setTracks(tracks);
 }
 
 function bindTracks() {
-  $('#tr-import').onclick = () => $('#file-tracks').click();
-  const all = document.getElementById('tr-all');
-  if (all) all.onclick = async () => {
-    const show = !tracks.some((t) => t.visible);
-    for (const t of tracks) { t.visible = show; await put('tracks', t); }
-    mv.setTracks(tracks);
+  const body = $('#sheet-body');
+  const q = $<HTMLInputElement>('#lib-q');
+  q.oninput = debounce(() => {
+    lib.query = q.value;
+    render();
+    const nq = document.getElementById('lib-q') as HTMLInputElement | null;
+    if (nq) { nq.focus(); nq.setSelectionRange(nq.value.length, nq.value.length); }
+  }, 150);
+  $('#lib-select').onclick = () => { lib.selecting = !lib.selecting; lib.selected.clear(); render(); };
+  body.querySelectorAll<HTMLElement>('[data-act]').forEach((b) => (b.onclick = () => {
+    const v = b.dataset.act!;
+    lib.activity = v === 'all' ? null : (v as ActivityId | 'none');
+    render();
+  }));
+  const imp = document.getElementById('tr-import');
+  if (imp) imp.onclick = () => $('#file-tracks').click();
+  const nf = document.getElementById('tr-newfolder');
+  if (nf) nf.onclick = async () => {
+    const name = (await ask('New folder', '', 'Create'))?.trim();
+    if (!name) return;
+    await saveFolders(name);
+    lib.folder = name;
     render();
   };
-  const body = $('#sheet-body');
+  const fm = document.getElementById('tr-folder-more');
+  if (fm) fm.onclick = async () => {
+    const name = lib.folder!;
+    const v = await pick<string>(name, [
+      { value: 'rename', label: 'Rename folder', icon: ICONS.edit },
+      { value: 'delete', label: 'Delete folder', icon: ICONS.trash, sub: 'Tracks are kept and moved out of it' },
+    ]);
+    const inside = userTracks().filter((t) => t.folder === name);
+    if (v === 'rename') {
+      const nn = (await ask('Rename folder', name))?.trim();
+      if (!nn || nn === name) return;
+      inside.forEach((t) => (t.folder = nn));
+      await saveTracks(inside);
+      await saveFolders(nn, name);
+      lib.folder = nn;
+      render();
+    } else if (v === 'delete') {
+      if (!(await confirmDialog(`Delete folder “${name}”?`, inside.length ? `Its ${inside.length} track${inside.length === 1 ? '' : 's'} will be kept, outside any folder.` : '', 'Delete folder'))) return;
+      inside.forEach((t) => delete t.folder);
+      await saveTracks(inside);
+      await saveFolders(undefined, name);
+      lib.folder = null;
+      render();
+    }
+  };
+  const all = document.getElementById('tr-all');
+  if (all) all.onclick = async () => {
+    const scope = lib.folder ? userTracks().filter((t) => t.folder === lib.folder) : tracks;
+    const show = !scope.some((t) => t.visible);
+    scope.forEach((t) => (t.visible = show));
+    await saveTracks(scope);
+    render();
+  };
   body.querySelectorAll<HTMLInputElement>('[data-vis]').forEach((el) => (el.onchange = async () => {
     const t = tracks.find((x) => x.id === el.dataset.vis)!;
     t.visible = el.checked;
-    await put('tracks', t);
-    mv.setTracks(tracks);
+    await saveTracks([t]);
+  }));
+  body.querySelectorAll<HTMLInputElement>('[data-fvis]').forEach((el) => (el.onchange = async () => {
+    const inside = userTracks().filter((t) => t.folder === el.dataset.fvis);
+    inside.forEach((t) => (t.visible = el.checked));
+    await saveTracks(inside);
+  }));
+  body.querySelectorAll<HTMLElement>('[data-openfolder]').forEach((el) => (el.onclick = () => {
+    lib.folder = el.dataset.openfolder!;
+    $('#sheet-body').scrollTop = 0;
+    render();
   }));
   body.querySelectorAll<HTMLElement>('[data-open]').forEach((el) => (el.onclick = () => openTrack(el.dataset.open!)));
+  body.querySelectorAll<HTMLElement>('[data-pickrow]').forEach((el) => (el.onclick = () => {
+    const id = el.dataset.pickrow!;
+    if (lib.selected.has(id)) lib.selected.delete(id); else lib.selected.add(id);
+    haptic(5);
+    render();
+  }));
+  body.querySelectorAll<HTMLElement>('[data-bulk]').forEach((b) => (b.onclick = async () => {
+    const sel = userTracks().filter((t) => lib.selected.has(t.id));
+    const op = b.dataset.bulk;
+    if (op === 'done') { lib.selecting = false; lib.selected.clear(); }
+    else if (op === 'all') {
+      const visible = [...body.querySelectorAll<HTMLElement>('[data-pickrow]')].map((e) => e.dataset.pickrow!);
+      const allOn = visible.length && visible.every((id) => lib.selected.has(id));
+      visible.forEach((id) => (allOn ? lib.selected.delete(id) : lib.selected.add(id)));
+    } else if (op === 'move') {
+      const f = await chooseFolder();
+      if (f === undefined) return;
+      sel.forEach((t) => (f ? (t.folder = f) : delete t.folder));
+      await saveTracks(sel);
+      toast(`${sel.length} track${sel.length === 1 ? '' : 's'} moved ${f ? `to “${f}”` : 'out of folders'}`);
+      lib.selected.clear();
+    } else if (op === 'activity') {
+      const a = await chooseActivity();
+      if (a === undefined) return;
+      sel.forEach((t) => (a ? (t.activity = a) : delete t.activity));
+      await saveTracks(sel);
+      toast(`Activity set for ${sel.length} track${sel.length === 1 ? '' : 's'}`);
+    } else if (op === 'show' || op === 'hide') {
+      sel.forEach((t) => (t.visible = op === 'show'));
+      await saveTracks(sel);
+    } else if (op === 'delete') {
+      if (!(await confirmDialog(`Delete ${sel.length} track${sel.length === 1 ? '' : 's'}?`, 'They and their original files are removed from this device.'))) return;
+      for (const t of sel) await del('tracks', t.id);
+      tracks = tracks.filter((t) => !lib.selected.has(t.id));
+      mv.setTracks(tracks);
+      lib.selected.clear();
+    }
+    render();
+  }));
 }
 
 function fitTrack(t: Track) {
@@ -643,7 +884,12 @@ function renderTrack() {
   const s = t.stats;
   const timeVal = s.duration ? fmtDuration(s.duration) : '–';
   const ext = esc((t.fileName || '').split('.').pop()?.toUpperCase() || 'file');
+  const act = activity(t.activity);
   body.innerHTML = `
+    <div class="tmeta">
+      <button class="mchip ${t.folder ? '' : 'unset'}" id="t-folder">${ICONS.folder}<span>${t.folder ? esc(t.folder) : 'Add to folder'}</span></button>
+      <button class="mchip ${act ? '' : 'unset'}" id="t-activity"><i class="emoji">${act ? act.icon : '🏷️'}</i><span>${act ? act.label : 'Set activity'}</span></button>
+    </div>
     <div class="tstats">
       <div><b>${fmtDist(s.distance, units())}</b><small>distance</small></div>
       <div><b>↑ ${fmtEle(s.gain, units())}</b><small>gain</small></div>
@@ -692,6 +938,20 @@ function renderTrack() {
     t.name = n;
     await put('tracks', t);
     mv.setTracks(tracks);
+    render();
+  };
+  $('#t-folder').onclick = async () => {
+    const f = await chooseFolder(t.folder);
+    if (f === undefined) return;
+    if (f) t.folder = f; else delete t.folder;
+    await saveTracks([t]);
+    render();
+  };
+  $('#t-activity').onclick = async () => {
+    const a = await chooseActivity(t.activity);
+    if (a === undefined) return;
+    if (a) t.activity = a; else delete t.activity;
+    await saveTracks([t]);
     render();
   };
   $('#t-color').onclick = () => { const sw = $('#t-swatches'); sw.hidden = !sw.hidden; };
@@ -754,6 +1014,7 @@ async function importFiles(list: FileList | File[]) {
     }
     try {
       const t = await importFile(f, tracks.length);
+      if (openSheet === 'tracks' && lib.folder) t.folder = lib.folder;
       if (t.segments.some((sg) => sg.some((p) => p[2] == null)) && (await fillElevation(t.segments)))
         t.stats = computeStats(t.segments);
       await put('tracks', t);
@@ -766,7 +1027,23 @@ async function importFiles(list: FileList | File[]) {
   }
   mv.setTracks(tracks);
   if (added === 1 && last) openTrack(last.id);
-  else if (added) { toast(`Imported ${added} files`); showSheet('tracks'); }
+  else if (added) {
+    const ids = tracks.slice(0, added).map((t) => t.id); // just imported (newest first)
+    const into = lib.folder && openSheet === 'tracks' ? lib.folder : null;
+    showSheet('tracks');
+    toast(`Imported ${added} files${into ? ` into “${into}”` : ''}`, into ? {} : {
+      action: 'Put in folder',
+      onAction: async () => {
+        const f = await chooseFolder();
+        if (!f) return;
+        const ts = tracks.filter((t) => ids.includes(t.id));
+        ts.forEach((t) => (t.folder = f));
+        await saveTracks(ts);
+        lib.folder = f;
+        render();
+      },
+    });
+  }
 }
 
 $<HTMLInputElement>('#file-tracks').onchange = (e) => {
@@ -1179,6 +1456,8 @@ onBackButton(() => {
   if (modal) { (modal.querySelector('[data-x]') as HTMLElement | null)?.click(); return true; }
   if (document.querySelector('.maplibregl-popup')) { document.querySelectorAll('.maplibregl-popup').forEach((p) => p.remove()); return true; }
   if (openSheet === 'track') { showSheet('tracks'); return true; }
+  if (openSheet === 'tracks' && lib.selecting) { lib.selecting = false; lib.selected.clear(); render(); return true; }
+  if (openSheet === 'tracks' && lib.folder) { lib.folder = null; render(); return true; }
   if (openSheet) { showSheet(null); return true; }
   if (planner.active) { $('#pl-close').click(); return true; }
   if (!$('#recpanel').hidden) { $('#recpanel').hidden = true; return true; }
