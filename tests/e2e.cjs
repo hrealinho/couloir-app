@@ -229,6 +229,11 @@ async function answerModal(p, value) {
   await p.click('.pop [data-a=nav]');
   await p.waitForFunction(() => /\d/.test(document.querySelector('#nav-detail').textContent), null, { timeout: 10000 });
   check('navigate: distance + bearing shown', /(m|km|ft|mi) · \d+° [NSEW]/.test(await text(p, '#nav-detail')), await text(p, '#nav-detail'));
+  // compass beam on the location dot (simulated sensor: phone flat, pointing east)
+  await p.waitForSelector('.maplibregl-user-location-dot', { timeout: 10000 }).catch(() => {});
+  await p.evaluate(() => window.dispatchEvent(new DeviceOrientationEvent('deviceorientationabsolute', { alpha: 270, beta: 0, gamma: 0, absolute: true })));
+  const beam = await p.waitForFunction(() => /rotate\(90(\.0+)?deg\)/.test(document.querySelector('.heading-cone')?.style.transform || ''), null, { timeout: 5000 }).then(() => true).catch(() => false);
+  check('compass beam on the location dot points where the phone points', beam);
   await p.screenshot({ path: path.join(OUT, '06-navigate.png') });
   await p.click('#nav-stop');
   check('stop navigation', await p.isHidden('#navbar'));

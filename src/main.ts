@@ -18,6 +18,7 @@ import { $, toast, ask, confirmDialog, shareOrDownload, haptic, debounce, thrott
 import { ACTIVITIES, activity, activityFromText, type ActivityId } from './activities';
 import { isNative, onBackButton, onIncomingFiles } from './native';
 import { checkForUpdate, currentBuild } from './updater';
+import { startHeading } from './heading';
 
 // ---------- state ----------
 const defaultUnits: LayerState['units'] = /^en-(US|LR|MM)$/.test(navigator.language) ? 'imperial' : 'metric';
@@ -55,6 +56,7 @@ const geolocate = new maplibregl.GeolocateControl({
   showAccuracyCircle: true,
 });
 map.addControl(geolocate, 'top-right');
+startHeading(map); // compass beam on the location dot
 
 const saveLayers = () => kv.set('layers', { ...layers });
 const saveView = debounce(() => {

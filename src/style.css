@@ -441,3 +441,12 @@ canvas.profile { height: 160px; }
 .mchip svg { width: 16px; height: 16px; color: var(--accent); }
 .mchip span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mchip.unset { color: var(--muted); border: 1.5px dashed var(--line); background: none; }
+
+/* ---------- compass beam on the location dot ---------- */
+.heading-cone {
+  position: absolute; left: 50%; top: 50%; width: 64px; height: 56px; pointer-events: none;
+  transform-origin: 50% 100%; transform: translate(-50%, -100%);
+  background: linear-gradient(to top, rgb(31 111 235 / 0.75), rgb(31 111 235 / 0.05));
+  clip-path: polygon(50% 100%, 12% 0, 88% 0);
+  opacity: 0; transition: opacity 0.4s; z-index: -1;
+}
