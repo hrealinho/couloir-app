@@ -39,6 +39,8 @@ export function startHeading(map: maplibregl.Map) {
     if (!cone || cone.parentElement !== dot) {
       cone = document.createElement('div');
       cone.className = 'heading-cone';
+      // arrowhead just outside the dot, pointing away from it
+      cone.innerHTML = '<svg viewBox="0 0 26 38" width="26" height="38"><path d="M13 2 23.5 21 13 16 2.5 21Z" fill="#1f6feb" stroke="#fff" stroke-width="2.2" stroke-linejoin="round"/></svg>';
       dot.appendChild(cone);
     }
     const fresh = heading != null && Date.now() - lastEvent < 4000;
