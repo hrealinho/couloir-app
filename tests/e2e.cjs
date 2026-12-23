@@ -41,9 +41,11 @@ function brouterFixture(url) {
   const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2 + 0.003];
   return { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: [[...a, 3000], [...mid, 3100], [...b, 3050]] } }] };
 }
-const routing = { brouter: 0, overpass: 0 };
+const wxFixture = require('./fixtures/weather.cjs');
+const routing = { brouter: 0, overpass: 0, weather: [] };
 async function mockRouting(ctx) {
   await ctx.route('https://brouter.de/**', (r) => { routing.brouter++; r.fulfill({ json: brouterFixture(r.request().url()), headers: { 'access-control-allow-origin': '*' } }); });
+  await ctx.route('https://api.open-meteo.com/**', (r) => { routing.weather.push(r.request().url()); r.fulfill({ json: wxFixture(r.request().url()), headers: { 'access-control-allow-origin': '*' } }); });
   await ctx.route(/overpass/, (r) => { routing.overpass++; r.fulfill({ json: overpassFixture(), headers: { 'access-control-allow-origin': '*' } }); });
 }
 const straightM = (a, b) => { const R = 6371008.8, t = Math.PI / 180; const s = Math.sin(((b[1] - a[1]) * t) / 2) ** 2 + Math.cos(a[1] * t) * Math.cos(b[1] * t) * Math.sin(((b[0] - a[0]) * t) / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(s)); };
@@ -112,6 +114,15 @@ async function answerModal(p, value) {
   await p.evaluate((a) => window.couloir.map.jumpTo(a), AREA);
   await p.waitForFunction(() => document.querySelector('#r-coord').textContent.includes('39.08000') && /\d m|\d ft/.test(document.querySelector('#r-ele').textContent), null, { timeout: 20000 });
   check('crosshair readout shows elevation + slope', /°/.test(await text(p, '#readout')), await text(p, '#readout'));
+
+  // Weather for the spot under the crosshair, at its elevation (simulated weather service)
+  await p.click('#readout');
+  await p.waitForSelector('.wx-table .wx-row:not(.wx-head)', { timeout: 10000 }).catch(() => {});
+  const wxEle = routing.weather[0] ? +new globalThis.URL(routing.weather[0]).searchParams.get('elevation') : 0;
+  check('weather: forecast for the crosshair at its elevation', wxEle > 3000 && (await p.$$('.wx-day')).length === 7 && /0° level/.test(await text(p, '.wx-summary')), `asked for ${wxEle} m · ${await text(p, '.wx-summary')}`);
+  check('weather: avalanche bulletin link for the area', /avalanche\.org/.test(await p.$eval('a.linkrow', (a) => a.href).catch(() => '')));
+  await p.click('#sheet-close');
+  await p.waitForSelector('#sheet:not(.open)');
 
   await p.click('#fab-slope');
   check('slope button turns layer on', await p.evaluate(() => window.couloir.map.getLayoutProperty('slope', 'visibility') === 'visible'));
@@ -183,6 +194,12 @@ async function answerModal(p, value) {
   check('GPX export', /<trkpt/.test(gpx) && /<ele>/.test(gpx), `${(gpx.match(/<trkpt/g) || []).length} points`);
   const [origDl] = await Promise.all([p.waitForEvent('download'), p.click('#t-orig')]);
   check('original FIT download is byte-identical', Buffer.compare(fs.readFileSync(await origDl.path()), fs.readFileSync(path.join(FIX, 'tour.fit'))) === 0);
+  // Weather for the track: start and high point side by side
+  await p.click('#t-wx');
+  await p.waitForSelector('.wx-row2:not(.wx-head)', { timeout: 10000 }).catch(() => {});
+  check('weather: track forecast (start vs high point, 0° level vs route)', /Start/.test(await text(p, '.wx-row2.wx-head')) && /High point/.test(await text(p, '.wx-row2.wx-head')) && /0° level/.test(await text(p, '.wx-fzline')), await text(p, '.wx-fzline'));
+  await p.click('#sheet-back');
+  await p.waitForSelector('#t-rename');
   await p.click('#t-rename');
   await answerModal(p, 'Spring tour');
   check('rename via dialog', (await text(p, '#sheet-title')) === 'Spring tour');
@@ -346,6 +363,15 @@ async function answerModal(p, value) {
     await p.waitForFunction(() => /\d m|\d ft/.test(document.querySelector('#r-ele').textContent), null, { timeout: 20000 }).catch(() => {});
     check('OFFLINE: elevation/slope readout', /°/.test(await text(p, '#readout')), await text(p, '#readout'));
     check('OFFLINE: tracks still there', (await tracksInDb(p)).length === tracksBefore, `${tracksBefore} tracks`);
+    // The forecast looked at earlier is still readable with no signal
+    await p.evaluate((a) => window.couloir.map.jumpTo(a), AREA);
+    await p.waitForFunction(() => document.querySelector('#r-coord').textContent.includes('39.08000'), null, { timeout: 15000 }).catch(() => {});
+    await p.click('#readout');
+    const savedWx = await p.waitForSelector('.wx-table .wx-row:not(.wx-head)', { timeout: 10000 }).then(() => true).catch(() => false);
+    check('OFFLINE: saved forecast still readable, with its age', savedWx && /Updated/.test(await text(p, '.wx-status')), savedWx ? await text(p, '.wx-status') : await text(p, '#sheet-body'));
+    await p.click('#sheet-close');
+    await p.evaluate(() => window.couloir.map.jumpTo({ center: [-106.958, 39.078], zoom: 13.6 }));
+
     await p.click('#fab-plan');
     for (const [x, y] of [[150, 500], [250, 300]]) { await p.mouse.click(x, y); await p.waitForTimeout(150); }
     await p.waitForFunction(() => !window.couloir.planner.busy && window.couloir.planner.result?.maxSlope != null, null, { timeout: 15000 }).catch(() => {});

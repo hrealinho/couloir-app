@@ -19,6 +19,8 @@ import { ACTIVITIES, activity, activityFromText, type ActivityId } from './activ
 import { isNative, onBackButton, onIncomingFiles } from './native';
 import { checkForUpdate, currentBuild } from './updater';
 import { startHeading } from './heading';
+import { getForecast } from './weather';
+import { weatherHtml, type WxState, type WxPoint } from './weather-ui';
 
 // ---------- state ----------
 const defaultUnits: LayerState['units'] = /^en-(US|LR|MM)$/.test(navigator.language) ? 'imperial' : 'metric';
@@ -128,7 +130,7 @@ addEventListener('offline', net);
 net();
 
 // ---------- sheets ----------
-type SheetName = 'layers' | 'offline' | 'tracks' | 'settings' | 'track';
+type SheetName = 'layers' | 'offline' | 'tracks' | 'settings' | 'track' | 'weather';
 let openSheet: SheetName | null = null;
 let openTrackId: string | null = null;
 const sheet = $('#sheet');
@@ -144,7 +146,7 @@ function showSheet(name: SheetName | null) {
   if (name !== 'tracks' && name !== 'track') { lib.selecting = false; lib.selected.clear(); }
   sheet.setAttribute('aria-hidden', String(!name));
   document.body.classList.toggle('sheet-open', !!name);
-  $('#sheet-back').hidden = name !== 'track';
+  $('#sheet-back').hidden = !(name === 'track' || (name === 'weather' && !!wx?.trackId));
   mv.setGeo('regions', name === 'offline' ? regionsFC() : emptyFC());
   if (name !== 'track') mv.setGeo('cursor', emptyFC());
   if (name) { $('#sheet-body').scrollTop = 0; render(); }
@@ -163,6 +165,7 @@ function render() {
   }
   else if (openSheet === 'track') { renderTrack(); }
   else if (openSheet === 'settings') { title.textContent = 'Settings'; body.innerHTML = settingsHtml(); bindSettings(); }
+  else if (openSheet === 'weather' && wx) { title.textContent = wx.title; body.innerHTML = weatherHtml(wx, units()); bindWeather(); }
 }
 
 document.querySelectorAll<HTMLElement>('#toolbar [data-sheet]').forEach((b) =>
@@ -174,7 +177,8 @@ document.querySelectorAll<HTMLElement>('#toolbar [data-sheet]').forEach((b) =>
 );
 $('#sheet-close').onclick = () => showSheet(null);
 $('#sheet-back').onclick = () => {
-  if (openSheet === 'tracks' && lib.folder) { lib.folder = null; render(); }
+  if (openSheet === 'weather' && wx?.trackId) openTrack(wx.trackId, false);
+  else if (openSheet === 'tracks' && lib.folder) { lib.folder = null; render(); }
   else showSheet('tracks');
 };
 
@@ -218,6 +222,78 @@ function setPeek(on: boolean) {
     h.addEventListener('pointercancel', end);
   });
 }
+
+// ---------- Weather ----------
+let wx: WxState | null = null;
+let wxSeq = 0;
+
+async function loadWeather(force = false) {
+  if (!wx) return;
+  const s = wx, seq = ++wxSeq;
+  s.loading = true;
+  s.error = undefined;
+  if (openSheet === 'weather') render();
+  try {
+    const [ra, rb] = await Promise.all([
+      getForecast(s.a.lon, s.a.lat, s.a.ele, force),
+      s.b ? getForecast(s.b.lon, s.b.lat, s.b.ele, force) : Promise.resolve(undefined),
+    ]);
+    if (seq !== wxSeq || wx !== s) return;
+    s.ra = ra;
+    s.rb = rb;
+    s.day = Math.min(s.day, ra.forecast.daily.date.length - 1);
+  } catch (e: any) {
+    if (seq !== wxSeq || wx !== s) return;
+    s.error = e?.message || String(e);
+  }
+  s.loading = false;
+  if (openSheet === 'weather') render();
+}
+
+function openWeatherPoint(p: WxPoint, title: string) {
+  wx = { mode: 'point', title, a: p, day: 0, loading: true };
+  showSheet('weather');
+  loadWeather();
+}
+
+function openWeatherTrack(t: Track) {
+  const pts = t.segments.flat();
+  if (!pts.length) return;
+  const withEle = pts.filter((p) => p[2] != null);
+  const top = withEle.length ? withEle.reduce((m, p) => (p[2]! > m[2]! ? p : m)) : pts[Math.floor(pts.length / 2)];
+  const first = pts[0];
+  wx = {
+    mode: 'track', title: `Weather · ${t.name}`, trackId: t.id, day: 0, loading: true,
+    a: { lon: first[0], lat: first[1], ele: first[2], label: 'Start' },
+    b: { lon: top[0], lat: top[1], ele: top[2], label: 'High point' },
+    routeMin: t.stats.minEle, routeMax: t.stats.maxEle,
+  };
+  showSheet('weather');
+  loadWeather();
+}
+
+function bindWeather() {
+  const body = $('#sheet-body');
+  body.querySelectorAll<HTMLElement>('[data-day]').forEach((b) => (b.onclick = () => {
+    if (!wx) return;
+    wx.day = +b.dataset.day!;
+    const strip = body.querySelector('.wx-days');
+    const x = strip ? strip.scrollLeft : 0;
+    render();
+    const ns = $('#sheet-body').querySelector('.wx-days');
+    if (ns) ns.scrollLeft = x;
+  }));
+  const r = document.getElementById('wx-refresh');
+  if (r) r.onclick = () => loadWeather(true);
+}
+
+// Tap the readout box: weather for the spot under the crosshair, at its elevation.
+$('#readout').onclick = async () => {
+  haptic(5);
+  const c = map.getCenter();
+  const s = await sampleTerrain(c.lng, c.lat, 14).catch(() => null);
+  openWeatherPoint({ lon: c.lng, lat: c.lat, ele: s ? Math.round(s.elevation) : null, label: 'Here' }, 'Weather here');
+};
 
 // ---------- Layers ----------
 function sw(key: keyof LayerState, label: string, sub = '', extra = '') {
@@ -906,6 +982,7 @@ function renderTrack() {
     </div>
     <div class="tactions">
       <button id="t-zoom" aria-label="Zoom to track">${ICONS.zoom}<span>Zoom</span></button>
+      <button id="t-wx" aria-label="Weather for this track"><i class="emoji">⛅</i><span>Weather</span></button>
       <button id="t-gpx" aria-label="Export GPX">${ICONS.share}<span>Export</span></button>
       ${t.file ? `<button id="t-orig" aria-label="Share original file">${ICONS.file}<span>${ext}</span></button>` : ''}
       <button id="t-color" aria-label="Track colour"><i class="cdot" style="background:${t.color}"></i><span>Colour</span></button>
@@ -931,6 +1008,7 @@ function renderTrack() {
   }).catch(() => { const st = document.getElementById('t-steep'); if (st) st.textContent = '–'; });
 
   $('#t-zoom').onclick = () => fitTrack(t);
+  $('#t-wx').onclick = () => openWeatherTrack(t);
   $('#t-gpx').onclick = () => shareOrDownload(new Blob([toGpx(t)], { type: 'application/gpx+xml' }), safeName(t.name) + '.gpx');
   const orig = document.getElementById('t-orig');
   if (orig) orig.onclick = () => shareOrDownload(t.file!, t.fileName || safeName(t.name));
@@ -1088,9 +1166,11 @@ function waypointPopup(f: maplibregl.MapGeoJSONFeature) {
     <div class="pop-sub">${w.ele != null ? fmtEle(w.ele, units()) + ' · ' : ''}${fmtCoord(w.lon, w.lat)}</div>
     ${w.desc ? `<div class="pop-desc">${esc(w.desc)}</div>` : ''}
     <div class="pop-btns"><button class="btn small primary" data-a="nav">${ICONS.nav} Go to</button>
+    <button class="btn small" data-a="wx">Weather</button>
     ${t.source === 'pins' ? `<button class="btn small" data-a="ren">Rename</button><button class="btn small danger" data-a="del">Delete</button>` : ''}</div>`;
   const pop = new maplibregl.Popup({ offset: 12, closeButton: false, maxWidth: '260px' }).setLngLat([w.lon, w.lat]).setDOMContent(el).addTo(map);
   el.querySelector<HTMLElement>('[data-a=nav]')!.onclick = () => { pop.remove(); startNav({ lon: w.lon, lat: w.lat, name: w.name, ele: w.ele }); };
+  el.querySelector<HTMLElement>('[data-a=wx]')!.onclick = () => { pop.remove(); openWeatherPoint({ lon: w.lon, lat: w.lat, ele: w.ele, label: w.name }, `Weather · ${w.name}`); };
   const ren = el.querySelector<HTMLElement>('[data-a=ren]');
   if (ren) ren.onclick = async () => {
     pop.remove();
@@ -1457,6 +1537,7 @@ onBackButton(() => {
   const modal = document.querySelector<HTMLElement>('.modal-wrap.show');
   if (modal) { (modal.querySelector('[data-x]') as HTMLElement | null)?.click(); return true; }
   if (document.querySelector('.maplibregl-popup')) { document.querySelectorAll('.maplibregl-popup').forEach((p) => p.remove()); return true; }
+  if (openSheet === 'weather' && wx?.trackId) { openTrack(wx.trackId, false); return true; }
   if (openSheet === 'track') { showSheet('tracks'); return true; }
   if (openSheet === 'tracks' && lib.selecting) { lib.selecting = false; lib.selected.clear(); render(); return true; }
   if (openSheet === 'tracks' && lib.folder) { lib.folder = null; render(); return true; }

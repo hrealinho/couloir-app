@@ -35,6 +35,13 @@ installed, it works with no internet or cell signal.
   and an elevation profile coloured by the slope of the terrain underneath,
   plus the steepest terrain on the track. Export or share as GPX, or share the
   original file.
+- **Weather** (Open-Meteo): tap the elevation box for a 7-day, hourly
+  forecast at the crosshair's real elevation, or open it from a waypoint.
+  It shows temperature and wind chill, wind and gusts, rain or snowfall,
+  freezing level, and sunrise/sunset. A track's **Weather** button compares
+  its start and high point and says where the freezing level sits against
+  the route. The last forecast for each place is saved and readable offline,
+  with its age shown. Links to the official avalanche bulletin for the area.
 - **Track library**: folders (e.g. "Serra de Gredos") with a show/hide switch
   for the whole folder; an activity per track (hiking, ski touring, climbing,
   mountaineering, trail running and more), detected from FIT files and GPX
