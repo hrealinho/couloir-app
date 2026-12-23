@@ -1582,6 +1582,8 @@ onIncomingFiles((files, errors) => {
 
 // Android app: offer new versions (checks GitHub once the app has settled).
 setTimeout(() => checkForUpdate(), 4000);
+// ...and whenever you come back to it: Android can keep the app alive for days.
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') setTimeout(() => checkForUpdate(), 1500); });
 
 // handle for automated tests
 (window as any).couloir = { map, mv, sampleTerrain, planner, nav };

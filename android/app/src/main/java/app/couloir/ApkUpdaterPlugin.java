@@ -26,6 +26,42 @@ import java.net.URL;
 @CapacitorPlugin(name = "ApkUpdater")
 public class ApkUpdaterPlugin extends Plugin {
 
+    /**
+     * The newest release's tag, read from where github.com redirects
+     * ".../releases/latest". Unlike the GitHub API this has no hourly
+     * per-address limit (which mobile networks, sharing addresses, often hit).
+     */
+    @PluginMethod
+    public void latestTag(PluginCall call) {
+        String repo = call.getString("repo");
+        if (repo == null || !repo.matches("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")) {
+            call.reject("repo required");
+            return;
+        }
+        new Thread(() -> {
+            HttpURLConnection c = null;
+            try {
+                c = (HttpURLConnection) new URL("https://github.com/" + repo + "/releases/latest").openConnection();
+                c.setInstanceFollowRedirects(false);
+                c.setRequestMethod("HEAD");
+                c.setConnectTimeout(12000);
+                c.setReadTimeout(12000);
+                int code = c.getResponseCode();
+                String loc = c.getHeaderField("Location");
+                if (code < 300 || code >= 400 || loc == null || !loc.contains("/releases/tag/")) {
+                    throw new IOException("No latest release found (HTTP " + code + ")");
+                }
+                JSObject r = new JSObject();
+                r.put("tag", loc.substring(loc.indexOf("/releases/tag/") + "/releases/tag/".length()));
+                call.resolve(r);
+            } catch (Exception e) {
+                call.reject(e.getMessage() != null ? e.getMessage() : e.toString(), e);
+            } finally {
+                if (c != null) c.disconnect();
+            }
+        }).start();
+    }
+
     /** Whether the user has allowed Couloir to install apps (Android 8+). */
     @PluginMethod
     public void canInstall(PluginCall call) {

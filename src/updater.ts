@@ -9,9 +9,10 @@ import { kv } from './db';
 import { toast, confirmDialog } from './ui';
 
 const REPO = 'hrealinho/couloir-app';
-const SNOOZE_MS = 24 * 3600 * 1000;
+const SNOOZE_MS = 12 * 3600 * 1000; // after "Cancel", ask again in 12 h
 
 interface ApkUpdaterPlugin {
+  latestTag(o: { repo: string }): Promise<{ tag: string }>;
   canInstall(): Promise<{ allowed: boolean }>;
   openInstallSettings(): Promise<void>;
   downloadAndInstall(o: { url: string }): Promise<void>;
@@ -24,23 +25,37 @@ export async function currentBuild(): Promise<number> {
   return parseInt((await App.getInfo()).build, 10) || 0;
 }
 
-async function latestRelease(): Promise<{ build: number; url: string; notes: string } | null> {
+async function latestRelease(): Promise<{ build: number; url: string } | null> {
+  // 1. Ask github.com where "latest release" points (native request, no hourly limit).
+  try {
+    const { tag } = await ApkUpdater.latestTag({ repo: REPO });
+    const m = /^android-1\.0\.(\d+)$/.exec(tag);
+    if (m) return { build: +m[1], url: `https://github.com/${REPO}/releases/download/${tag}/couloir.apk` };
+  } catch {
+    /* older app shell without this method, or no connection: try the API */
+  }
+  // 2. GitHub's API (limited to 60 requests an hour per internet address).
   const res = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers: { accept: 'application/vnd.github+json' } });
   if (!res.ok) return null;
   const rel = await res.json();
   const m = /android-1\.0\.(\d+)/.exec(rel.tag_name ?? '');
   const asset = (rel.assets ?? []).find((a: any) => a.name === 'couloir.apk');
   if (!m || !asset?.browser_download_url) return null;
-  return { build: +m[1], url: asset.browser_download_url, notes: rel.name ?? '' };
+  return { build: +m[1], url: asset.browser_download_url };
 }
 
 let running = false;
+let lastAuto = 0; // automatic checks: at most one an hour
 
 // manual = from the Settings button: no snooze, and report "up to date"
 export async function checkForUpdate(manual = false) {
   if (!isNative || running) return;
   if (!navigator.onLine) { if (manual) toast('You’re offline: can’t check for updates.'); return; }
-  if (!manual && Date.now() < ((await kv.get<number>('updateSnoozeUntil')) ?? 0)) return;
+  if (!manual) {
+    if (Date.now() - lastAuto < 3600 * 1000) return;
+    if (Date.now() < ((await kv.get<number>('updateSnoozeUntil')) ?? 0)) return;
+    lastAuto = Date.now();
+  }
   running = true;
   try {
     const [cur, rel] = await Promise.all([currentBuild(), latestRelease()]);
