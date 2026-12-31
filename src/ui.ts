@@ -48,6 +48,20 @@ export async function ask(title: string, value = '', ok = 'Save'): Promise<strin
   });
 }
 
+// Multi-line text (notes). Resolves the text (may be empty) or null on cancel.
+export async function askText(title: string, value = '', placeholder = ''): Promise<string | null> {
+  const m = await modal(
+    `<h3>${esc(title)}</h3><form><textarea class="modal-input modal-text" rows="7" placeholder="${esc(placeholder)}">${esc(value)}</textarea>
+     <div class="modal-btns"><button type="button" class="btn" data-x>Cancel</button><button class="btn primary">Save</button></div></form>`,
+  );
+  const ta = m.querySelector('textarea') as HTMLTextAreaElement;
+  setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 60);
+  return new Promise((resolve) => {
+    m.querySelector('form')!.onsubmit = (e) => { e.preventDefault(); m.close(); resolve(ta.value.trim()); };
+    (m.querySelector('[data-x]') as HTMLElement).onclick = () => { m.close(); resolve(null); };
+  });
+}
+
 export async function confirmDialog(title: string, body = '', ok = 'Delete', danger = true): Promise<boolean> {
   const m = await modal(
     `<h3>${esc(title)}</h3>${body ? `<p>${esc(body)}</p>` : ''}

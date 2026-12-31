@@ -14,7 +14,7 @@ import { downloadTrails, deleteTrails } from './trails';
 import { planUrls, countTiles, downloadRegion, deleteRegion, storageInfo, clearBrowseCache, type Region, type LayerPlan, type BBox } from './offline';
 import { fmtDist, fmtEle, fmtDuration, fmtBytes, fmtCoord, esc } from './format';
 import { ICONS } from './icons';
-import { $, toast, ask, confirmDialog, shareOrDownload, haptic, debounce, throttle, pick } from './ui';
+import { $, toast, ask, askText, confirmDialog, shareOrDownload, haptic, debounce, throttle, pick } from './ui';
 import { ACTIVITIES, activity, activityFromText, type ActivityId } from './activities';
 import { isNative, onBackButton, onIncomingFiles } from './native';
 import { checkForUpdate, currentBuild } from './updater';
@@ -637,7 +637,10 @@ function statLine(t: Track) {
   const bits = [];
   if (s.distance) bits.push(fmtDist(s.distance, units()));
   if (s.gain) bits.push('↑ ' + fmtEle(s.gain, units()));
-  if (s.duration) bits.push(fmtDuration(s.duration));
+  if (s.duration) {
+    const odd = s.duration > 20 * 3600e3 && !!s.movingTime && s.movingTime < s.duration / 2;
+    bits.push(fmtDuration(odd ? s.movingTime : s.duration));
+  }
   if (t.waypoints.length) bits.push(`${t.waypoints.length} wpt`);
   return bits.join(' · ');
 }
@@ -670,7 +673,7 @@ const userTracks = () => tracks.filter((t) => t.id !== PINS_ID);
 function matches(t: Track) {
   if (lib.activity === 'none' ? !!t.activity : lib.activity != null && t.activity !== lib.activity) return false;
   const q = lib.query.trim().toLowerCase();
-  if (q && !t.name.toLowerCase().includes(q) && !(t.folder ?? '').toLowerCase().includes(q)) return false;
+  if (q && !t.name.toLowerCase().includes(q) && !(t.folder ?? '').toLowerCase().includes(q) && !(t.notes ?? '').toLowerCase().includes(q)) return false;
   return true;
 }
 const byNewest = (a: Track, b: Track) => b.createdAt - a.createdAt;
@@ -685,7 +688,7 @@ function trackRow(t: Track, showFolder = false) {
         : `<span class="swatch" style="background:${t.color}"></span>`}
       <div class="grow" ${lib.selecting ? '' : `data-open="${t.id}"`}>
         <div class="title">${act ? `<span class="act">${act.icon}</span>` : ''}${esc(t.name)}</div>
-        <div class="sub"><span class="tag">${SOURCE_LABEL[t.source]}</span>${statLine(t)}${showFolder && t.folder ? ` · ${esc(t.folder)}` : ''}</div>
+        <div class="sub"><span class="tag">${SOURCE_LABEL[t.source]}</span>${statLine(t)}${showFolder && t.folder ? ` · ${esc(t.folder)}` : ''}${t.notes ? ' · 📝' : ''}</div>
       </div>
       ${lib.selecting ? '' : `<input type="checkbox" class="switch" data-vis="${t.id}" ${t.visible ? 'checked' : ''} aria-label="Show on map">`}
     </div>`;
@@ -960,13 +963,17 @@ function renderTrack() {
     return;
   }
   const s = t.stats;
-  const timeVal = s.duration ? fmtDuration(s.duration) : '–';
+  // Some files carry timestamps spanning days (merged or re-saved tracks): then
+  // first-to-last isn't the outing's length, so show the time spent moving.
+  const odd = !!s.duration && s.duration > 20 * 3600e3 && !!s.movingTime && s.movingTime < s.duration / 2;
+  const timeVal = odd ? fmtDuration(s.movingTime) : s.duration ? fmtDuration(s.duration) : '–';
   const ext = esc((t.fileName || '').split('.').pop()?.toUpperCase() || 'file');
   const act = activity(t.activity);
   body.innerHTML = `
     <div class="tmeta">
       <button class="mchip ${t.folder ? '' : 'unset'}" id="t-folder">${ICONS.folder}<span>${t.folder ? esc(t.folder) : 'Add to folder'}</span></button>
       <button class="mchip ${act ? '' : 'unset'}" id="t-activity"><i class="emoji">${act ? act.icon : '🏷️'}</i><span>${act ? act.label : 'Set activity'}</span></button>
+      <button class="mchip ${t.notes ? '' : 'unset'}" id="t-notes"><i class="emoji">📝</i><span>${t.notes ? 'Notes' : 'Add notes'}</span></button>
     </div>
     <div class="tstats">
       <div><b>${fmtDist(s.distance, units())}</b><small>distance</small></div>
@@ -974,7 +981,7 @@ function renderTrack() {
       <div><b>↓ ${fmtEle(s.loss, units())}</b><small>loss</small></div>
       <div><b>${fmtEle(s.maxEle, units())}</b><small>high point</small></div>
       <div><b id="t-steep">…</b><small>steepest terrain</small></div>
-      <div><b>${timeVal}</b><small>${s.start ? new Date(s.start).toLocaleDateString() : 'time'}</small></div>
+      <div><b>${timeVal}</b><small>${odd ? 'moving · ' : ''}${s.start ? new Date(s.start).toLocaleDateString() : 'time'}</small></div>
     </div>
     <div class="profile-block">
       <div class="profile-wrap"><canvas class="profile" id="profile"></canvas></div>
@@ -1031,6 +1038,13 @@ function renderTrack() {
     const a = await chooseActivity(t.activity);
     if (a === undefined) return;
     if (a) t.activity = a; else delete t.activity;
+    await saveTracks([t]);
+    render();
+  };
+  $('#t-notes').onclick = async () => {
+    const n = await askText(`Notes · ${t.name}`, t.notes ?? '', 'e.g. skimo route, easy; exposed traverse near the top; best in spring snow…');
+    if (n === null) return;
+    if (n) t.notes = n; else delete t.notes;
     await saveTracks([t]);
     render();
   };

@@ -200,6 +200,18 @@ async function answerModal(p, value) {
   check('weather: track forecast (start vs high point, 0° level vs route)', /Start/.test(await text(p, '.wx-row2.wx-head')) && /High point/.test(await text(p, '.wx-row2.wx-head')) && /0° level/.test(await text(p, '.wx-fzline')), await text(p, '.wx-fzline'));
   await p.click('#sheet-back');
   await p.waitForSelector('#t-rename');
+  // Notes on a track
+  await p.click('#t-notes');
+  await p.waitForSelector('.modal-wrap.show textarea');
+  await p.fill('.modal-wrap.show textarea', 'Skimo route, easy.\nExposed traverse near the top.');
+  await p.click('.modal-wrap.show .btn.primary');
+  await p.waitForFunction(() => document.querySelector('#t-notes')?.textContent.trim() === '📝Notes' || /Notes$/.test(document.querySelector('#t-notes')?.textContent.trim() || ''));
+  await p.click('#t-notes');
+  await p.waitForSelector('.modal-wrap.show textarea');
+  const noteBack = await p.inputValue('.modal-wrap.show textarea');
+  await p.click('.modal-wrap.show [data-x]');
+  await p.waitForSelector('.modal-wrap', { state: 'detached' });
+  check('notes can be added to a track and read back', /Skimo route, easy/.test(noteBack) && /Exposed traverse/.test(noteBack) && !(await p.$eval('#t-notes', (e) => e.classList.contains('unset'))));
   await p.click('#t-rename');
   await answerModal(p, 'Spring tour');
   check('rename via dialog', (await text(p, '#sheet-title')) === 'Spring tour');

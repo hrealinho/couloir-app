@@ -490,3 +490,4 @@ canvas.profile { height: 160px; }
 a.linkrow { text-decoration: none; color: inherit; }
 a.linkrow .chev { color: var(--muted); display: grid; }
 a.linkrow .chev svg { width: 18px; height: 18px; }
+.modal-text { resize: vertical; min-height: 120px; line-height: 1.4; font-family: inherit; }

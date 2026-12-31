@@ -37,6 +37,7 @@ export interface Track {
   file?: Blob; // the original file, kept as-is
   folder?: string; // e.g. "Serra de Gredos"
   activity?: ActivityId;
+  notes?: string; // your own notes about the track
   activityChecked?: boolean; // older imports: activity detection has been tried once
 }
 
@@ -225,7 +226,7 @@ export function toGpx(t: Track): string {
   const segs = t.segments.map((s) => `<trkseg>\n${s.map((p) => pt('trkpt', p)).join('\n')}\n</trkseg>`).join('\n');
   return `<?xml version="1.0" encoding="UTF-8"?>
 <gpx version="1.1" creator="Couloir" xmlns="http://www.topografix.com/GPX/1/1">
-<metadata><name>${esc(t.name)}</name></metadata>
+<metadata><name>${esc(t.name)}</name>${t.notes ? `<desc>${esc(t.notes)}</desc>` : ''}</metadata>
 ${wpts}
 ${t.segments.length ? `<trk><name>${esc(t.name)}</name>\n${segs}\n</trk>` : ''}
 </gpx>
